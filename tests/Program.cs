@@ -19,21 +19,25 @@ for (int second = 0; second < 3600; second++)
 
 var persisted = JsonSerializer.Deserialize<Usage>(JsonSerializer.Serialize(state));
 var breakStart = start.AddHours(1);
-Expect(!Check(persisted, breakStart, true).Allowed, "limit survives serialized restart");
+Expect(Check(persisted, breakStart, true) is { Allowed: false, Restriction: AccessRestriction.Break },
+    "limit survives serialized restart and is reported as a break");
 Expect(!Check(persisted, breakStart.AddHours(2)).Allowed, "one hour of break remains after two parent hours");
 Expect(!Check(persisted, breakStart.AddHours(3).AddSeconds(-1)).Allowed, "break remains enforced until deadline");
 var available = Check(persisted, breakStart.AddHours(3));
-Expect(available.Allowed && available.Usage is { Session: 1, UsedSeconds: 0 }, "second hour is available in full");
+Expect(available is { Allowed: true, Restriction: AccessRestriction.None, Usage: { Session: 1, UsedSeconds: 0 } },
+    "second hour is available in full");
 Expect(Check(available.Usage, breakStart.AddHours(4)).Usage.UsedSeconds == 0, "parent work does not consume child time");
 
 var lastSecond = available.Usage with { UsedSeconds = 3599 };
 var lastGrant = Check(lastSecond, breakStart.AddHours(4), true);
 Expect(lastGrant.Allowed, "last second is granted");
-Expect(!Check(lastGrant.Usage, breakStart.AddHours(4).AddSeconds(1), true).Allowed, "last session exhausts the day");
+Expect(Check(lastGrant.Usage, breakStart.AddHours(4).AddSeconds(1), true) is
+    { Allowed: false, Restriction: AccessRestriction.DayComplete }, "last session exhausts the day");
 Expect(Check(lastGrant.Usage, start.AddDays(1)).Usage is { Session: 0, UsedSeconds: 0 }, "next day resets usage");
 
 settings = settings with { QuietHours = [new(DayOfWeek.Monday, 20 * 60, 10 * 60)] };
-Expect(!Check(null, start.AddHours(10)).Allowed, "quiet hours include the starting minute");
+Expect(Check(null, start.AddHours(10)) is { Allowed: false, Restriction: AccessRestriction.QuietHours },
+    "quiet hours include the starting minute");
 Expect(!Check(null, start.AddDays(1).AddMinutes(-1)).Allowed, "overnight prohibition survives midnight");
 Expect(Check(null, start.AddDays(1)).Allowed, "quiet hours exclude ending minute");
 Expect(Check(null, start.AddDays(1).AddHours(10)).Allowed, "one-day rule does not repeat the next evening");
@@ -65,7 +69,7 @@ var free = (multi with { ActiveScenarioId = unlimited.Id, DailyShutdownMinute = 
 var beforeCutoff = Policy.Evaluate(free, null, start.AddHours(9), zone, true);
 Expect(beforeCutoff.Allowed && beforeCutoff.Usage.UsedSeconds == 0, "an empty scenario imposes no activity limit");
 var afterCutoff = Policy.Evaluate(free, beforeCutoff.Usage, start.AddHours(10), zone, true);
-Expect(!afterCutoff.Allowed && afterCutoff.ForceShutdown,
+Expect(afterCutoff is { Allowed: false, ForceShutdown: true, Restriction: AccessRestriction.DailyShutdown },
     "the separate daily cutoff shuts down even when ordinary time limits only log off");
 Expect(Policy.Evaluate(free, afterCutoff.Usage, start.AddDays(1), zone, true).Allowed,
     "a daily cutoff expires at midnight");

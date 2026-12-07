@@ -222,7 +222,10 @@ internal sealed class ControlService : ServiceBase
         Guid revision = request.ResetToday || switchedScenario ? Guid.NewGuid() : profile.Settings.ResetRequest;
         settings = settings with { ResetRequest = revision };
         Storage.Save(profile with { Settings = settings });
-        return status = status with { Settings = settings };
+        settingsForEditing = settings;
+        bool changedTimeline = switchedScenario || request.ResetToday ||
+            status.Settings is not { } previous || !previous.Sessions.SequenceEqual(settings.Sessions);
+        return status = status with { Settings = settings, Timer = changedTimeline ? null : status.Timer };
     }
 
     private void Report(Exception error)
@@ -263,8 +266,9 @@ internal sealed class ControlService : ServiceBase
         }
 
         configured = true;
-        settingsForEditing = profile.Settings;
         var settings = profile.Settings.WithActiveSessions();
+        var zone = settings.GetTimeZone();
+        settingsForEditing = settings;
 
         var sessions = Sessions.List();
         int console = Sessions.ActiveConsole;
@@ -272,15 +276,17 @@ internal sealed class ControlService : ServiceBase
         UpdateSession(current?.Id);
         bool ready = activeSession is int sessionId && !locked.Contains(sessionId);
         var usage = Storage.ReadUsage();
-        var decision = Policy.Evaluate(settings, usage, DateTimeOffset.UtcNow,
-            settings.GetTimeZone(), ready && !mode.IsParent);
+        var now = DateTimeOffset.UtcNow;
+        var decision = Policy.Evaluate(settings, usage, now,
+            zone, ready && !mode.IsParent);
         if (decision.Usage != usage)
             Storage.Save(decision.Usage);
 
         int? remaining = mode.SecondsBeforeShutdown(decision.Allowed, Environment.TickCount64);
         bool shutDown = settings.ShutDownOnLimit || decision.ForceShutdown;
         status = new(true, mode.IsParent, remaining is not null,
-            Describe(settings, decision, remaining, shutDown), settings);
+            Describe(settings, decision, remaining, shutDown), settings,
+            Timer: GetTimer(settings, decision, now, remaining, shutDown));
         if (remaining is null)
             shutdownRequested = false;
         if (remaining != 0 || shutdownRequested || current is null)
@@ -303,6 +309,23 @@ internal sealed class ControlService : ServiceBase
         {
             Report(error);
         }
+    }
+
+    private static ScheduleTimer GetTimer(Settings settings, Decision decision, DateTimeOffset now,
+        int? enforcementSeconds, bool shutDown)
+    {
+        int index = decision.Usage.Session;
+        var session = index < settings.Sessions.Length ? settings.Sessions[index] : null;
+        int duration = (session?.UseMinutes ?? 0) * 60;
+        int secondsLeft = Math.Clamp(duration - decision.Usage.UsedSeconds, 0, duration);
+        if (decision.Restriction == AccessRestriction.Break && session is not null &&
+            decision.Usage.FinishedAt is { } finished)
+        {
+            duration = session.BreakMinutes * 60;
+            secondsLeft = Math.Clamp((int)Math.Ceiling((finished.AddMinutes(session.BreakMinutes) - now).TotalSeconds),
+                0, duration);
+        }
+        return new(decision.Restriction, index, secondsLeft, duration, enforcementSeconds, shutDown);
     }
 
     private string Describe(Settings settings, Decision decision, int? remaining, bool shutDown)

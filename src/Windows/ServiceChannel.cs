@@ -12,7 +12,9 @@ namespace ControlTime;
 internal sealed record Request(string Command, string? Password = null, Settings? Settings = null,
     bool ResetToday = false);
 internal sealed record Status(bool Configured, bool ParentMode, bool Blocked, string Message,
-    Settings? Settings = null, string? Error = null);
+    Settings? Settings = null, string? Error = null, ScheduleTimer? Timer = null);
+internal sealed record ScheduleTimer(AccessRestriction Restriction, int Session, int SecondsLeft, int DurationSeconds,
+    int? EnforcementSeconds, bool ShutDown);
 
 internal static class ServiceChannel
 {

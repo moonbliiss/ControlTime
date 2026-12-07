@@ -46,7 +46,10 @@ internal static class Program
                     "ControlTime", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return;
 
-            using var form = new PasswordForm("Настройка ControlTime", setup: true);
+            using var form = new PasswordForm("Настройка ControlTime", "Сохранить", setup: true)
+            {
+                StartPosition = FormStartPosition.CenterScreen
+            };
             if (form.ShowDialog() != DialogResult.OK)
                 return;
 

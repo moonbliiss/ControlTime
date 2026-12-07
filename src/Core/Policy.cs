@@ -61,7 +61,12 @@ public sealed record Settings(SessionPlan[] Sessions, QuietHours[] QuietHours,
 
 public sealed record Usage(DateOnly Day, Guid ResetRequest, int Session, int UsedSeconds,
     DateTimeOffset? FinishedAt);
-public sealed record Decision(Usage Usage, bool Allowed, string Reason, bool ForceShutdown = false);
+public enum AccessRestriction { None, Break, DayComplete, QuietHours, DailyShutdown }
+
+public sealed record Decision(Usage Usage, bool Allowed, string Reason, bool ForceShutdown = false)
+{
+    public AccessRestriction Restriction { get; init; }
+}
 
 public static class Policy
 {
@@ -75,11 +80,13 @@ public static class Policy
             : previous;
 
         if (settings.DailyShutdownMinute is int cutoff && local.Hour * 60 + local.Minute >= cutoff)
-            return new Decision(usage, false, "Наступило время ежедневного выключения.", ForceShutdown: true);
+            return new Decision(usage, false, "Наступило время ежедневного выключения.", ForceShutdown: true)
+                { Restriction = AccessRestriction.DailyShutdown };
 
         if (settings.Sessions.Length == 0)
             return settings.QuietHours.Any(window => window.Contains(local))
                 ? new Decision(usage, false, "Сейчас действует запрет по расписанию.")
+                    { Restriction = AccessRestriction.QuietHours }
                 : new Decision(usage, true, "");
 
         while (usage.Session < settings.Sessions.Length)
@@ -92,22 +99,23 @@ public static class Policy
             {
                 if (usage.FinishedAt is null)
                     usage = usage with { FinishedAt = now };
-                return new Decision(usage, false, "Занятия на сегодня закончились.");
+                return new Decision(usage, false, "Занятия на сегодня закончились.") { Restriction = AccessRestriction.DayComplete };
             }
 
             DateTimeOffset finished = usage.FinishedAt ?? now;
             if (now < finished.AddMinutes(session.BreakMinutes))
                 return new Decision(usage with { FinishedAt = finished }, false,
-                    "Перерыв до " + TimeZoneInfo.ConvertTime(finished.AddMinutes(session.BreakMinutes), zone).ToString("HH:mm") + ".");
+                    "Перерыв до " + TimeZoneInfo.ConvertTime(finished.AddMinutes(session.BreakMinutes), zone).ToString("HH:mm") + ".")
+                    { Restriction = AccessRestriction.Break };
 
             usage = usage with { Session = usage.Session + 1, UsedSeconds = 0, FinishedAt = null };
         }
 
         if (usage.Session >= settings.Sessions.Length)
-            return new Decision(usage, false, "Занятия на сегодня закончились.");
+            return new Decision(usage, false, "Занятия на сегодня закончились.") { Restriction = AccessRestriction.DayComplete };
 
         if (settings.QuietHours.Any(window => window.Contains(local)))
-            return new Decision(usage, false, "Сейчас действует запрет по расписанию.");
+            return new Decision(usage, false, "Сейчас действует запрет по расписанию.") { Restriction = AccessRestriction.QuietHours };
 
         // Reserve the next second before the child can use it.
         if (childUsingComputer)

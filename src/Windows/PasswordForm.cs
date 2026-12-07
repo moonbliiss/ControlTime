@@ -1,47 +1,25 @@
 namespace ControlTime;
 
-internal sealed class PasswordForm : Form
+internal sealed class PasswordForm : ModalDialog
 {
-    private readonly TextBox password = new() { UseSystemPasswordChar = true, MaxLength = 128, Width = 350 };
-    private readonly TextBox confirmation = new() { UseSystemPasswordChar = true, MaxLength = 128, Width = 350 };
+    private readonly TextBox password = PasswordInput();
 
-    public PasswordForm(string title, bool setup = false)
+    public PasswordForm(string title, string action = "Подтвердить", bool setup = false, string? description = null)
+        : base(title, action, description)
     {
-        Text = title;
-        StartPosition = FormStartPosition.CenterParent;
-        FormBorderStyle = FormBorderStyle.FixedDialog;
-        MinimizeBox = false;
-        MaximizeBox = false;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        Font = new Font("Segoe UI", 10);
-        var layout = new FlowLayoutPanel
-        {
-            AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false,
-            Padding = new Padding(20), Dock = DockStyle.Fill
-        };
-        layout.Controls.Add(new Label { Text = setup ? "Новый пароль ControlTime (от 12 символов)" : "Пароль ControlTime", AutoSize = true });
-        layout.Controls.Add(password);
+        AddField(Ui.Label(setup ? "Новый пароль ControlTime (от 12 символов)" : "Пароль ControlTime"), 4);
+        AddField(PasswordField(password));
         if (setup)
         {
-            layout.Controls.Add(new Label { Text = "Повторите пароль", AutoSize = true });
-            layout.Controls.Add(confirmation);
+            var confirmation = PasswordInput();
+            AddField(Ui.Label("Повторите пароль"), 4);
+            AddField(PasswordField(confirmation));
+            ValidateInput = () => ParentPassword.ValidLength(password.Text) && password.Text == confirmation.Text
+                ? null : "Введите одинаковый пароль длиной от 12 до 128 символов.";
         }
+        else
+            ValidateInput = () => password.TextLength == 0 ? "Введите пароль ControlTime." : null;
 
-        var ok = new Button { Text = "Подтвердить", AutoSize = true };
-        ok.Click += (_, _) =>
-        {
-            if (setup && (!ParentPassword.ValidLength(password.Text) || password.Text != confirmation.Text))
-            {
-                MessageBox.Show(this, "Введите одинаковый пароль длиной от 12 до 128 символов.", Text);
-                return;
-            }
-            confirmation.Clear();
-            DialogResult = DialogResult.OK;
-        };
-        layout.Controls.Add(ok);
-        Controls.Add(layout);
-        AcceptButton = ok;
         Shown += (_, _) => password.Focus();
     }
 
@@ -50,5 +28,38 @@ internal sealed class PasswordForm : Form
         string value = password.Text;
         password.Clear();
         return value;
+    }
+
+    private static TextBox PasswordInput() => new()
+    {
+        UseSystemPasswordChar = true, MaxLength = 128, BorderStyle = BorderStyle.None,
+        BackColor = Ui.Canvas, ForeColor = Ui.Ink, AccessibleName = "Пароль ControlTime",
+        Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(10, 0, 0, 0)
+    };
+
+    private static Control PasswordField(TextBox input)
+    {
+        var field = new Surface(Ui.Canvas, Ui.Line, 8)
+        {
+            Height = 36, Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(1)
+        };
+        var layout = Ui.SingleRow();
+        layout.ColumnCount = 2;
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 36));
+        var eye = Ui.IconButton("Показать пароль", Glyph.Eye);
+        eye.Margin = Padding.Empty;
+        eye.Click += (_, _) =>
+        {
+            input.UseSystemPasswordChar = !input.UseSystemPasswordChar;
+            eye.Symbol = input.UseSystemPasswordChar ? Glyph.Eye : Glyph.Hide;
+            eye.AccessibleName = input.UseSystemPasswordChar ? "Показать пароль" : "Скрыть пароль";
+            eye.Invalidate();
+            input.Focus();
+            input.SelectionStart = input.TextLength;
+        };
+        layout.Controls.Add(input, 0, 0);
+        layout.Controls.Add(eye, 1, 0);
+        field.Controls.Add(layout);
+        return field;
     }
 }
