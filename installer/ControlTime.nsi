@@ -105,26 +105,65 @@ FunctionEnd
 
 !macro CloseInstalledApplication
   IfFileExists "$INSTDIR\app\ControlTime.exe" 0 done
-  System::Call 'kernel32::SetEnvironmentVariableW(w "CONTROLTIME_SETUP_TARGET", w "$INSTDIR\app\ControlTime.exe") i.r0'
-  ${If} $0 == 0
-    SetErrorLevel 23
-    Abort "Не удалось подготовить обновление ControlTime."
-  ${EndIf}
+  DetailPrint "Проверка запущенного окна ControlTime…"
 
-  ; Use the native PowerShell for the current OS, including Windows 7 x86.
-  StrCpy $2 "$SYSDIR"
-  ${If} ${RunningX64}
-    StrCpy $2 "$WINDIR\Sysnative"
-  ${EndIf}
-  nsExec::ExecToStack /TIMEOUT=20000 '"$2\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$$ErrorActionPreference = [System.Management.Automation.ActionPreference]::Stop; $$target = $$env:CONTROLTIME_SETUP_TARGET; $$name = [IO.Path]::GetFileNameWithoutExtension($$target); foreach ($$process in (Get-Process -Name $$name -ErrorAction SilentlyContinue)) { if ($$process.SessionId -eq 0 -or $$process.MainModule.FileName -ne $$target) { continue }; try { $$process.Kill() } catch { if (-not $$process.HasExited) { throw } }; if (-not $$process.WaitForExit(10000)) { exit 2 } }; exit 0"'
-  Pop $0
+  ; NSIS runs as x86 even on x64. PROCESSENTRY32W is 36 bytes + WCHAR[260].
+  ; Only inspect the interactive copy at our exact path, never the service.
+  System::Call 'kernel32::CreateToolhelp32Snapshot(i 2, i 0) p.r0'
+  StrCmp $0 -1 failed
+  System::Alloc 556
   Pop $1
-  System::Call 'kernel32::SetEnvironmentVariableW(w "CONTROLTIME_SETUP_TARGET", p 0)'
-  ${If} $0 != "0"
-    DetailPrint "$1"
+  StrCmp $1 0 snapshotError
+  System::Call '*$1(i 556)'
+  System::Call 'kernel32::Process32FirstW(p r0, p r1) i.r7'
+  StrCmp $7 0 enumerationError
+
+  inspect:
+    System::Call '*$1(i,i,i.r2,p,i,i,i,i,i,&w260.r3)'
+    StrCmp $3 "ControlTime.exe" 0 next
+    System::Call 'kernel32::ProcessIdToSessionId(i r2, *i .r4) i.r7'
+    StrCmp $7 0 next
+    StrCmp $4 0 next
+
+    ; Query, terminate and wait on the same handle so a recycled PID is harmless.
+    System::Call 'kernel32::OpenProcess(i 0x101001, i 0, i r2) p.r5 ?e'
+    Pop $8
+    ${If} $5 == 0
+      ; ERROR_INVALID_PARAMETER means the process is already gone.
+      StrCmp $8 87 next enumerationError
+    ${EndIf}
+    System::Call 'kernel32::QueryFullProcessImageNameW(p r5, i 0, w .r6, *i ${NSIS_MAX_STRLEN}) i.r7'
+    ${If} $7 == 0
+      System::Call 'kernel32::WaitForSingleObject(p r5, i 0) i.r7'
+      StrCmp $7 0 release processError
+    ${EndIf}
+    StrCmp $6 "$INSTDIR\app\ControlTime.exe" 0 release
+    DetailPrint "Закрытие окна ControlTime…"
+    System::Call 'kernel32::TerminateProcess(p r5, i 0) i.r7'
+    ; The window may have closed on its own after the path check.
+    System::Call 'kernel32::WaitForSingleObject(p r5, i 10000) i.r7'
+    StrCmp $7 0 release processError
+  release:
+    System::Call 'kernel32::CloseHandle(p r5)'
+  next:
+    System::Call 'kernel32::Process32NextW(p r0, p r1) i.r7 ?e'
+    Pop $8
+    StrCmp $7 0 0 inspect
+    ; ERROR_NO_MORE_FILES is the normal end of enumeration.
+    StrCmp $8 18 0 enumerationError
+    System::Free $1
+    System::Call 'kernel32::CloseHandle(p r0)'
+    Goto done
+
+  processError:
+    System::Call 'kernel32::CloseHandle(p r5)'
+  enumerationError:
+    System::Free $1
+  snapshotError:
+    System::Call 'kernel32::CloseHandle(p r0)'
+  failed:
     SetErrorLevel 23
-    Abort "Не удалось закрыть установленное приложение ControlTime."
-  ${EndIf}
+    Abort "Не удалось проверить или закрыть окно ControlTime. Перезагрузите компьютер и повторите установку от имени администратора."
   done:
 !macroend
 

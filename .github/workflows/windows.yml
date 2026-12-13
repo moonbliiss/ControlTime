@@ -81,6 +81,24 @@ jobs:
               $running.Dispose()
             }
           }
+      - name: Upgrade with the installed dashboard closed and a separate copy running
+        shell: pwsh
+        run: |
+          $other = Join-Path $env:RUNNER_TEMP 'ControlTime copy'
+          Copy-Item (Join-Path $env:ProgramFiles 'ControlTime\app') $other -Recurse
+          $running = Start-Process (Join-Path $other 'ControlTime.exe') -ArgumentList '--tray' -PassThru
+          try {
+            if (-not $running.WaitForInputIdle(15000) -or $running.HasExited) {
+              throw 'The separate dashboard did not start'
+            }
+            $installer = (Resolve-Path ControlTime-Setup-${{ matrix.version }}.exe).Path
+            $upgrade = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
+            if ($upgrade.ExitCode -ne 0) { throw "Upgrade exited with $($upgrade.ExitCode)" }
+            if ($running.HasExited) { throw 'Upgrade closed a different copy of ControlTime' }
+          } finally {
+            if (-not $running.HasExited) { Stop-Process -Id $running.Id -Force }
+            $running.Dispose()
+          }
       - name: Verify service registration and startup
         shell: pwsh
         run: |
