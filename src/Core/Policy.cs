@@ -21,8 +21,12 @@ public sealed record Scenario(Guid Id, string Name, SessionPlan[] Sessions)
 
 public sealed record Settings(SessionPlan[] Sessions, QuietHours[] QuietHours,
     Guid ResetRequest, string TimeZoneId = "UTC", Scenario[]? Scenarios = null, Guid? ActiveScenarioId = null,
-    bool ShutDownOnLimit = true, int? DailyShutdownMinute = null)
+    bool ShutDownOnLimit = true, int? DailyShutdownMinute = null,
+    int PasswordSeconds = Settings.DefaultPasswordSeconds)
 {
+    public const int DefaultPasswordSeconds = 30;
+    public const int MinPasswordSeconds = 5;
+    public const int MaxPasswordSeconds = 300;
     public const int MaxScenarios = 20;
     public const int MaxSessions = 24;
 
@@ -31,6 +35,9 @@ public sealed record Settings(SessionPlan[] Sessions, QuietHours[] QuietHours,
 
     public void Validate()
     {
+        if (PasswordSeconds is < MinPasswordSeconds or > MaxPasswordSeconds)
+            throw new InvalidDataException($"На ввод пароля можно дать от {MinPasswordSeconds} до {MaxPasswordSeconds} секунд.");
+
         var scenarios = GetScenarios();
         if (scenarios.Length is < 1 or > MaxScenarios
             || scenarios.Any(s => s is null || string.IsNullOrWhiteSpace(s.Name) || s.Name.Length > 48
@@ -44,7 +51,7 @@ public sealed record Settings(SessionPlan[] Sessions, QuietHours[] QuietHours,
 
         if (string.IsNullOrWhiteSpace(TimeZoneId) || DailyShutdownMinute is < 0 or >= 1440
             || QuietHours is null || QuietHours.Length > 168
-            || QuietHours.Any(s => s is null || !Enum.IsDefined(s.StartDay)
+            || QuietHours.Any(s => s is null || !Enum.IsDefined(typeof(DayOfWeek), s.StartDay)
                 || s.StartMinute is < 0 or >= 1440 || s.EndMinute is < 0 or >= 1440))
             throw new InvalidDataException("Проверьте часовой пояс, запретные часы и время выключения.");
     }

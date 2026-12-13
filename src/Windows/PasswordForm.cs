@@ -30,14 +30,14 @@ internal sealed class PasswordForm : ModalDialog
         return value;
     }
 
-    private static TextBox PasswordInput() => new()
+    internal static TextBox PasswordInput() => new()
     {
         UseSystemPasswordChar = true, MaxLength = 128, BorderStyle = BorderStyle.None,
         BackColor = Ui.Canvas, ForeColor = Ui.Ink, AccessibleName = "Пароль ControlTime",
         Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(10, 0, 0, 0)
     };
 
-    private static Control PasswordField(TextBox input)
+    internal static Control PasswordField(TextBox input)
     {
         var field = new Surface(Ui.Canvas, Ui.Line, 8)
         {

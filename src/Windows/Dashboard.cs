@@ -45,7 +45,8 @@ internal sealed class Dashboard : Form
         links.AddRow(Ui.Space(0), -1);
         rail.Controls.Add(links);
 
-        today = new TodayPage(EnterParentMode, EnterChildMode, InitializePassword);
+        today = new TodayPage(EnterParentMode, EnterChildMode, InitializePassword,
+            async password => (await Send(new Request("parent", password))).Error);
         content.Controls.Add(today);
         shell.Controls.Add(content);
         shell.Controls.Add(rail);
@@ -120,7 +121,7 @@ internal sealed class Dashboard : Form
 
         try
         {
-            var value = await ServiceChannel.Send(new Request("status"));
+            var value = await ServiceChannel.Send(new Request("dashboard"));
             if (value.Error is null)
                 Apply(value);
             else
@@ -186,7 +187,7 @@ internal sealed class Dashboard : Form
     {
         try
         {
-            using var process = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--setup")
+            using var process = Process.Start(new ProcessStartInfo(Application.ExecutablePath, "--setup")
             {
                 UseShellExecute = true, Verb = "runas"
             });
@@ -211,11 +212,10 @@ internal sealed class Dashboard : Form
                 TopMost = true;
                 WindowState = FormWindowState.Maximized;
                 PositionShell();
-                if (!ModalDialog.HandleBlock(this))
-                {
-                    Reveal();
-                    today.FocusAction();
-                }
+                bool promptOpen = ModalDialog.HandleBlock(this);
+                Reveal();
+                if (!promptOpen)
+                    today.FocusPassword();
             }
             else
             {

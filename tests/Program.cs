@@ -76,28 +76,59 @@ Expect(Policy.Evaluate(free, afterCutoff.Usage, start.AddDays(1), zone, true).Al
 var quiet = free with { QuietHours = [new(DayOfWeek.Monday, 600, 660)] };
 Expect(!Policy.Evaluate(quiet, null, start, zone, true).Allowed, "quiet hours still apply to an empty scenario");
 
+Expect(legacy.PasswordSeconds == 30, "legacy profiles give parents 30 seconds");
+var custom = JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(multi with { PasswordSeconds = 73 }))!;
+Expect(custom.PasswordSeconds == 73, "the password timeout survives a restart");
+foreach (int duration in new[] { 5, 300 })
+    (custom with { PasswordSeconds = duration }).Validate();
+foreach (int invalid in new[] { 0, 4, 301 })
+{
+    try
+    {
+        (custom with { PasswordSeconds = invalid }).Validate();
+        throw new InvalidOperationException("invalid password duration accepted");
+    }
+    catch (InvalidDataException) { }
+}
+
 var mode = new AccessMode();
 mode.UpdateSession(1);
+mode.DashboardReady(1);
 Expect(mode.SecondsBeforeShutdown(true, 0) is null, "normal child access");
-Expect(mode.SecondsBeforeShutdown(false, 1000) == 0, "shut down when child time ends");
+Expect(mode.SecondsBeforeShutdown(false, 1000, 73) == 73, "configured time when child access ends");
+Expect(mode.SecondsBeforeShutdown(false, 73999, 73) == 1, "allow the entire last second");
+Expect(mode.SecondsBeforeShutdown(false, 74000, 73) == 0, "enforce at the deadline");
 mode.UseParentMode();
-Expect(mode.IsParent && mode.SecondsBeforeShutdown(false, 1000) is null, "parent can work during a break");
+Expect(mode.IsParent && mode.SecondsBeforeShutdown(false, 75000) is null, "parent can work during a break");
 mode.UpdateSession(2);
 Expect(!mode.IsParent, "new Windows sign-in starts in child mode");
-Expect(mode.SecondsBeforeShutdown(false, 0) == AccessMode.LoginGraceSeconds,
-    "a blocked sign-in gives the parent time to enter the password");
+Expect(mode.SecondsBeforeShutdown(false, 0) == 30, "blocked sign-in prepares the password prompt");
+mode.DashboardReady(1);
+Expect(mode.SecondsBeforeShutdown(false, 9000) == 30, "another session cannot start the timer");
+mode.DashboardReady(2);
+Expect(mode.SecondsBeforeShutdown(false, 12000) == 30, "slow dashboard startup preserves time to type");
 mode.UpdateSession(null);
 mode.UpdateSession(3);
-Expect(mode.SecondsBeforeShutdown(false, 5000) == AccessMode.LoginGraceSeconds - 5,
-    "signing out and back in does not reset an active shutdown countdown");
+mode.DashboardReady(3);
+Expect(mode.SecondsBeforeShutdown(false, 17000) == 25, "signing out does not reset a countdown");
 mode.UseChildMode();
-Expect(mode.SecondsBeforeShutdown(false, 10000) == AccessMode.LoginGraceSeconds - 10,
-    "requesting child mode again does not reset a shutdown countdown");
-Expect(mode.SecondsBeforeShutdown(false, 35000) == 0, "blocked sign-in cannot use more time");
+Expect(mode.SecondsBeforeShutdown(false, 22000) == 20, "repeated child requests do not reset a countdown");
+Expect(mode.SecondsBeforeShutdown(false, 42000) == 0, "blocked sign-in cannot use more time");
 mode.UseParentMode();
 mode.UseChildMode();
-Expect(!mode.IsParent && mode.SecondsBeforeShutdown(false, 36000) == AccessMode.LoginGraceSeconds,
-    "returning to child mode restores the restriction immediately");
+Expect(!mode.IsParent && mode.SecondsBeforeShutdown(false, 43000) == 30, "return to child mode");
+Expect(mode.SecondsBeforeShutdown(true, 44000) is null, "break ending cancels shutdown");
+Expect(mode.SecondsBeforeShutdown(false, 45000, 5) == 5, "a later restriction has its own countdown");
+mode.UseParentMode();
+Expect(mode.SecondsBeforeShutdown(false, 50000, 5) is null, "correct password cancels shutdown");
+
+var missingUi = new AccessMode();
+missingUi.UpdateSession(1);
+Expect(missingUi.SecondsBeforeShutdown(false, 0, 5) == 5, "startup grace begins");
+missingUi.UpdateSession(null);
+missingUi.UpdateSession(2);
+Expect(missingUi.SecondsBeforeShutdown(false, (AccessMode.StartupWaitSeconds + 5) * 1000, 5) == 0,
+    "missing dashboard and re-login cannot postpone enforcement indefinitely");
 
 string password = "parent password for test";
 var firstPassword = ParentPassword.Create(password);

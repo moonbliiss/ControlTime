@@ -2,9 +2,14 @@ Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 !include "x64.nsh"
+!include "WinVer.nsh"
 
 Name "ControlTime"
-OutFile "..\artifacts\ControlTime-Setup-x64.exe"
+!ifdef WIN7
+  OutFile "..\artifacts\ControlTime-Setup-Win7.exe"
+!else
+  OutFile "..\artifacts\ControlTime-Setup-x64.exe"
+!endif
 InstallDir "$PROGRAMFILES64\ControlTime"
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
@@ -23,17 +28,38 @@ ShowUninstDetails show
 !insertmacro MUI_LANGUAGE "Russian"
 
 Function .onInit
-  ${IfNot} ${RunningX64}
-    MessageBox MB_ICONSTOP "Для ControlTime требуется 64-разрядная Windows."
+!ifdef WIN7
+  ${IfNot} ${AtLeastBuild} 7601
+    MessageBox MB_ICONSTOP "Требуется Windows 7 с пакетом обновления SP1 или новее." /SD IDOK
+    SetErrorLevel 10
     Abort
   ${EndIf}
-  SetRegView 64
+  ReadRegDWORD $0 HKLM "SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full" "Release"
+  ${If} $0 < 528040
+    MessageBox MB_ICONSTOP "Сначала установите Microsoft .NET Framework 4.8, затем снова запустите установщик ControlTime." /SD IDOK
+    SetErrorLevel 11
+    Abort
+  ${EndIf}
+!else
+  ${IfNot} ${RunningX64}
+    MessageBox MB_ICONSTOP "Для этой версии ControlTime требуется 64-разрядная Windows." /SD IDOK
+    SetErrorLevel 10
+    Abort
+  ${EndIf}
+!endif
+  ${If} ${RunningX64}
+    SetRegView 64
+    StrCpy $INSTDIR "$PROGRAMFILES64\ControlTime"
+  ${Else}
+    StrCpy $INSTDIR "$PROGRAMFILES\ControlTime"
+  ${EndIf}
   SetShellVarContext all
-  StrCpy $INSTDIR "$PROGRAMFILES64\ControlTime"
 FunctionEnd
 
 Function un.onInit
-  SetRegView 64
+  ${If} ${RunningX64}
+    SetRegView 64
+  ${EndIf}
   SetShellVarContext all
 FunctionEnd
 
@@ -85,8 +111,12 @@ FunctionEnd
     Abort "Не удалось подготовить обновление ControlTime."
   ${EndIf}
 
-  ; The installer is 32-bit. Use native PowerShell to inspect the 64-bit app's executable path.
-  nsExec::ExecToStack /TIMEOUT=20000 '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$$ErrorActionPreference = [System.Management.Automation.ActionPreference]::Stop; $$target = $$env:CONTROLTIME_SETUP_TARGET; $$name = [IO.Path]::GetFileNameWithoutExtension($$target); foreach ($$process in (Get-Process -Name $$name -ErrorAction SilentlyContinue)) { if ($$process.SessionId -eq 0 -or $$process.Path -ne $$target) { continue }; try { $$process.Kill() } catch { if (-not $$process.HasExited) { throw } }; if (-not $$process.WaitForExit(10000)) { exit 2 } }; exit 0"'
+  ; Use the native PowerShell for the current OS, including Windows 7 x86.
+  StrCpy $2 "$SYSDIR"
+  ${If} ${RunningX64}
+    StrCpy $2 "$WINDIR\Sysnative"
+  ${EndIf}
+  nsExec::ExecToStack /TIMEOUT=20000 '"$2\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$$ErrorActionPreference = [System.Management.Automation.ActionPreference]::Stop; $$target = $$env:CONTROLTIME_SETUP_TARGET; $$name = [IO.Path]::GetFileNameWithoutExtension($$target); foreach ($$process in (Get-Process -Name $$name -ErrorAction SilentlyContinue)) { if ($$process.SessionId -eq 0 -or $$process.MainModule.FileName -ne $$target) { continue }; try { $$process.Kill() } catch { if (-not $$process.HasExited) { throw } }; if (-not $$process.WaitForExit(10000)) { exit 2 } }; exit 0"'
   Pop $0
   Pop $1
   System::Call 'kernel32::SetEnvironmentVariableW(w "CONTROLTIME_SETUP_TARGET", p 0)'
@@ -118,7 +148,11 @@ Section "ControlTime"
   Call CloseApplication
   Call StopService
   SetOutPath "$INSTDIR\app"
+!ifdef WIN7
+  File /r /x "*.pdb" "..\artifacts\win7\*"
+!else
   File /r /x "*.pdb" "..\artifacts\windows\*"
+!endif
   SetOutPath "$INSTDIR"
 
   ExecWait '"$SYSDIR\sc.exe" qc ControlTime' $0

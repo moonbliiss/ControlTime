@@ -17,11 +17,19 @@ jobs:
         run: dotnet run --configuration Release --project tests/PolicyChecks.csproj
       - name: Publish the self-contained Windows application
         run: dotnet publish src/Windows/Windows.csproj -c Release -r win-x64 --self-contained true -o artifacts/windows
-      - name: Assemble the installer
+      - name: Publish the Windows 7 application
+        run: dotnet publish src/Win7/Win7.csproj -c Release -o artifacts/win7
+      - name: Assemble both installers
         run: |
           sudo apt-get update
           sudo apt-get install --yes nsis
           makensis -INPUTCHARSET UTF8 installer/ControlTime.nsi
+          makensis -INPUTCHARSET UTF8 -DWIN7 installer/ControlTime.nsi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ControlTime-Setup-Win7
+          path: artifacts/ControlTime-Setup-Win7.exe
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: ControlTime-Setup-x64
@@ -30,16 +38,20 @@ jobs:
 
   smoke-test:
     needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [x64, Win7]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: ControlTime-Setup-x64
+          name: ControlTime-Setup-${{ matrix.version }}
       - name: Install ControlTime
         shell: pwsh
         run: |
-          $installer = (Resolve-Path ControlTime-Setup-x64.exe).Path
+          $installer = (Resolve-Path ControlTime-Setup-${{ matrix.version }}.exe).Path
           $install = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
           if ($install.ExitCode -ne 0) {
             Write-Host "::error::Setup exited with $($install.ExitCode)"
@@ -56,7 +68,7 @@ jobs:
               throw 'The installed dashboard did not start'
             }
 
-            $installer = (Resolve-Path ControlTime-Setup-x64.exe).Path
+            $installer = (Resolve-Path ControlTime-Setup-${{ matrix.version }}.exe).Path
             $upgrade = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
             if ($upgrade.ExitCode -ne 0) { throw "Upgrade exited with $($upgrade.ExitCode)" }
             if (-not $running.HasExited) { throw 'The previous dashboard is still running' }

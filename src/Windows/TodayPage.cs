@@ -28,11 +28,14 @@ internal sealed class TodayPage : UserControl
     private readonly UiButton previous = Ui.IconButton("Предыдущие этапы", Glyph.Previous, width: 30);
     private readonly UiButton next = Ui.IconButton("Следующие этапы", Glyph.Next, width: 30);
     private readonly UiButton action = Ui.Button("", width: 200);
+    private readonly TextBox password = PasswordForm.PasswordInput();
+    private readonly UiButton signIn = Ui.Button("Войти", primary: true, width: 110);
+    private readonly TableLayoutPanel login = Ui.SingleRow();
     private PlanStep[] plan = [];
     private int planStart;
     private int shownSteps;
 
-    public TodayPage(Action activateParent, Action activateChild, Action setup)
+    public TodayPage(Action activateParent, Action activateChild, Action setup, Func<string, Task<string?>> submitPassword)
     {
         Dock = DockStyle.Fill;
         var root = Ui.Layout();
@@ -122,11 +125,59 @@ internal sealed class TodayPage : UserControl
                 default: activateParent(); break;
             }
         };
-        root.AddRow(action, 46);
+        var passwordField = PasswordForm.PasswordField(password);
+        login.ColumnCount = 3;
+        login.ColumnStyles.Clear();
+        login.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        login.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        login.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var label = Ui.Label("Пароль родителя");
+        label.Anchor = AnchorStyles.Left;
+        label.Margin = new Padding(0, 0, 10, 0);
+        login.Controls.Add(label, 0, 0);
+        login.Controls.Add(passwordField, 1, 0);
+        signIn.Margin = new Padding(10, 0, 0, 0);
+        signIn.Dock = DockStyle.Fill;
+        login.Controls.Add(signIn, 2, 0);
+        login.Visible = false;
+        password.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter)
+                return;
+            e.SuppressKeyPress = true;
+            signIn.PerformClick();
+        };
+        signIn.Click += async (_, _) =>
+        {
+            string value = password.Text;
+            password.Clear();
+            signIn.Enabled = false;
+            feedback.Text = "";
+            try
+            {
+                string? error = value.Length == 0 ? "Введите пароль ControlTime." : await submitPassword(value);
+                if (login.Visible)
+                    feedback.Text = error ?? "";
+            }
+            catch (Exception)
+            {
+                feedback.Text = "Служба ControlTime не ответила. Повторите попытку.";
+            }
+            finally
+            {
+                signIn.Enabled = true;
+                if (login.Visible)
+                    password.Focus();
+            }
+        };
+        var footer = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 9, 0, 0) };
+        footer.Controls.Add(action);
+        footer.Controls.Add(login);
+        root.AddRow(footer, 46);
         Controls.Add(root);
     }
 
-    public void FocusAction() => action.Focus();
+    public void FocusPassword() => password.Focus();
     public void ShowFeedback(string message) => feedback.Text = message;
 
     public void Apply(Status status, bool connected)
@@ -189,9 +240,16 @@ internal sealed class TodayPage : UserControl
         enforcement.Text = connected && !status.ParentMode && timer?.EnforcementSeconds is int seconds
             ? $"{(timer.ShutDown ? "Выключение" : "Выход из Windows")} через {seconds} с" : "";
         enforcement.Visible = enforcement.Text.Length != 0;
+        if (login.Visible && !status.Blocked)
+        {
+            password.Clear();
+            feedback.Text = "";
+        }
+        login.Visible = status.Blocked;
+        action.Visible = !status.Blocked;
         action.Text = !status.Configured ? "Задать пароль родителя" : status.ParentMode ? "Вернуться в детский режим"
-            : status.Blocked ? "Ввести пароль родителя" : "Родительский режим";
-        action.Symbol = !status.Configured ? Glyph.Add : status.ParentMode ? Glyph.Play : status.Blocked ? Glyph.Key : Glyph.People;
+            : "Родительский режим";
+        action.Symbol = !status.Configured ? Glyph.Add : status.ParentMode ? Glyph.Play : Glyph.People;
         action.Enabled = connected || status.Configured;
         action.Invalidate();
         SetPlan(sessions, timer, status.ParentMode);

@@ -14,7 +14,13 @@ public sealed record ParentPassword(byte[] Salt, byte[] Hash)
         if (!ValidLength(value))
             throw new ArgumentException("Пароль должен содержать от 12 до 128 символов.");
 
+#if NETFRAMEWORK
+        byte[] salt = new byte[16];
+        using (var random = RandomNumberGenerator.Create())
+            random.GetBytes(salt);
+#else
         byte[] salt = RandomNumberGenerator.GetBytes(16);
+#endif
         return new ParentPassword(salt, Derive(value, salt));
     }
 
@@ -35,7 +41,11 @@ public sealed record ParentPassword(byte[] Salt, byte[] Hash)
     }
 
     private static byte[] Derive(string value, byte[] salt) =>
+#if NETFRAMEWORK
+        PasswordDerivation.Derive(value, salt, Iterations, HashLength);
+#else
         Rfc2898DeriveBytes.Pbkdf2(value, salt, Iterations, HashAlgorithmName.SHA256, HashLength);
+#endif
 }
 
 public sealed record Attempts(int Count, DateTimeOffset RetryAt)

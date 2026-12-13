@@ -28,6 +28,11 @@ internal sealed class SettingsPages : UserControl
     private readonly RadioButton logOff = new() { Text = "Завершить сеанс", AutoSize = true, Margin = new Padding(0, 3, 0, 0) };
     private readonly ToggleSwitch dailyShutdown = new() { AccessibleName = "Ежедневное выключение", Margin = Padding.Empty };
     private readonly DateTimePicker shutdownTime;
+    private readonly NumericUpDown passwordSeconds = new()
+    {
+        Minimum = Settings.MinPasswordSeconds, Maximum = Settings.MaxPasswordSeconds,
+        AccessibleName = "Время на ввод пароля в секундах", Width = 90, Margin = new Padding(0, 5, 0, 0)
+    };
 
     public SettingsPages(Form owner, Settings settings, Func<Request, Task<Status>> send)
     {
@@ -36,6 +41,7 @@ internal sealed class SettingsPages : UserControl
         scenarios = settings.GetScenarios().ToList();
         quietHours = settings.QuietHours.ToList();
         activeScenario = savedActiveScenario = settings.GetActiveScenarioId();
+        passwordSeconds.Value = settings.PasswordSeconds;
         shutdownTime = Ui.TimeInput(settings.DailyShutdownMinute ?? 22 * 60);
         shutdownTime.Enabled = dailyShutdown.Checked = settings.DailyShutdownMinute is not null;
         var zones = TimeZoneInfo.GetSystemTimeZones().ToList();
@@ -124,9 +130,22 @@ internal sealed class SettingsPages : UserControl
         var page = Page("Выключение");
         var behavior = Group();
         var behaviorContent = CreateList();
-        behaviorContent.AddRow(Ui.Label("Когда доступ закрывается", 11, true));
-        behaviorContent.AddRow(powerOff);
-        behaviorContent.AddRow(logOff);
+        var options = Ui.SingleRow();
+        options.AutoSize = true;
+        options.ColumnCount = 2;
+        options.ColumnStyles.Clear();
+        options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
+        options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45));
+        var action = CreateList();
+        action.AddRow(Ui.Label("Когда доступ закрывается", 11, true));
+        action.AddRow(powerOff);
+        action.AddRow(logOff);
+        var grace = CreateList();
+        grace.AddRow(Ui.Label("На ввод пароля, с", 11, true));
+        grace.AddRow(passwordSeconds);
+        options.Controls.Add(action, 0, 0);
+        options.Controls.Add(grace, 1, 0);
+        behaviorContent.AddRow(options);
         behavior.Controls.Add(behaviorContent);
         page.AddRow(behavior);
         page.AddRow(Ui.Space(9), 9);
@@ -243,7 +262,7 @@ internal sealed class SettingsPages : UserControl
         scenarioPicker.BeginUpdate();
         scenarioPicker.Items.Clear();
         scenarioPicker.Items.AddRange(scenarios.Select(s => (object)s.Name).ToArray());
-        scenarioPicker.SelectedIndex = Math.Clamp(index, 0, scenarios.Count - 1);
+        scenarioPicker.SelectedIndex = Math.Max(0, Math.Min(index, scenarios.Count - 1));
         scenarioPicker.EndUpdate();
     }
 
@@ -443,7 +462,7 @@ internal sealed class SettingsPages : UserControl
         selectedSession = scenario.Sessions.Length;
         DrawTimeline();
         if (timeline.Controls.Count > 0)
-            ((Panel)timeline.Parent!).ScrollControlIntoView(timeline.Controls[^1]);
+            ((Panel)timeline.Parent!).ScrollControlIntoView(timeline.Controls[timeline.Controls.Count - 1]);
         SetFeedback(0, "");
     }
 
@@ -456,7 +475,7 @@ internal sealed class SettingsPages : UserControl
             SetFeedback(0, "Сначала добавьте занятие.", true);
             return;
         }
-        int index = Math.Clamp(selectedSession, 0, scenario.Sessions.Length - 1);
+        int index = Math.Max(0, Math.Min(selectedSession, scenario.Sessions.Length - 1));
         if (scenario.Sessions[index].BreakMinutes > 0)
             index = Array.FindIndex(scenario.Sessions, plan => plan.BreakMinutes == 0);
         if (index < 0)
@@ -678,7 +697,7 @@ internal sealed class SettingsPages : UserControl
                 ?? throw new InvalidDataException("Выберите часовой пояс на экране «Выключение».");
             int? cutoff = dailyShutdown.Checked ? Ui.Minute(shutdownTime) : null;
             settings = new Settings([], quietHours.ToArray(), Guid.Empty, zone, scenarios.ToArray(),
-                activeScenario, powerOff.Checked, cutoff).WithActiveSessions();
+                activeScenario, powerOff.Checked, cutoff, (int)passwordSeconds.Value).WithActiveSessions();
         }
         catch (InvalidDataException error)
         {

@@ -32,8 +32,14 @@ internal static class ServiceChannel
             PipeAccessRights.FullControl, AccessControlType.Deny));
         acl.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.InteractiveSid, null),
             ClientRights, AccessControlType.Allow));
+#if NETFRAMEWORK
+        // Framework sets FILE_FLAG_FIRST_PIPE_INSTANCE for a single-instance server.
+        return new NamedPipeServerStream(PipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous, 4096, 4096, acl);
+#else
         return NamedPipeServerStreamAcl.Create(PipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 4096, 4096, acl);
+#endif
     }
 
     public static async Task<Status> Send(Request request)
@@ -63,7 +69,7 @@ internal static class ServiceChannel
     {
         byte[] header = new byte[sizeof(int)];
         await pipe.ReadExactlyAsync(header, token).ConfigureAwait(false);
-        int size = BitConverter.ToInt32(header);
+        int size = BitConverter.ToInt32(header, 0);
         if (size is < 1 or > 65536)
             throw new InvalidDataException("Недопустимый размер запроса.");
 
@@ -84,8 +90,8 @@ internal static class ServiceChannel
         byte[] data = JsonSerializer.SerializeToUtf8Bytes(value);
         try
         {
-            await pipe.WriteAsync(BitConverter.GetBytes(data.Length), token).ConfigureAwait(false);
-            await pipe.WriteAsync(data, token).ConfigureAwait(false);
+            await pipe.WriteAsync(BitConverter.GetBytes(data.Length), 0, sizeof(int), token).ConfigureAwait(false);
+            await pipe.WriteAsync(data, 0, data.Length, token).ConfigureAwait(false);
         }
         finally
         {

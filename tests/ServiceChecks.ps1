@@ -84,6 +84,10 @@ try {
         throw "Settings or accounting not available after setup: $($status.Message) $($status.Error)"
     }
 
+    $status = Invoke-ControlTime -Command dashboard
+    if ($status.Error -or $status.Settings.PasswordSeconds -ne 30) {
+        throw 'Dashboard failed to load a legacy profile with the default timeout'
+    }
     $status = Invoke-ControlTime -Command parent -Password $password
     if (-not $status.ParentMode -or $status.Error) {
         throw "Parent mode unavailable: $($status.Message) $($status.Error)"
@@ -96,6 +100,7 @@ try {
     $settings.ActiveScenarioId = $secondId
     $settings.ShutDownOnLimit = $false
     $settings.DailyShutdownMinute = 1320
+    $settings.PasswordSeconds = 73
     $status = Invoke-ControlTime -Command save -Password $password -Settings $settings
     if ($status.Error -or $status.Settings.Sessions[0].UseMinutes -ne 45) {
         throw "Active scenario not applied: $($status.Message) $($status.Error)"
@@ -103,7 +108,7 @@ try {
     $saved = Get-Content -Raw -LiteralPath $profilePath | ConvertFrom-Json
     if ($saved.Settings.Scenarios.Count -ne 2 -or $saved.Settings.ActiveScenarioId -ne $secondId -or
         $saved.Settings.Sessions[0].UseMinutes -ne 45 -or $saved.Settings.ShutDownOnLimit -or
-        $saved.Settings.DailyShutdownMinute -ne 1320 -or $saved.Settings.ResetRequest -eq [Guid]::Empty.ToString()) {
+        $saved.Settings.DailyShutdownMinute -ne 1320 -or $saved.Settings.PasswordSeconds -ne 73 -or $saved.Settings.ResetRequest -eq [Guid]::Empty.ToString()) {
         throw 'Scenarios, reset or shutdown preferences were not persisted'
     }
     $revision = $saved.Settings.ResetRequest
@@ -111,6 +116,48 @@ try {
     $status = Invoke-ControlTime -Command save -Password $password -Settings $settings
     if ($status.Error -or $status.Settings.ResetRequest -ne $revision) {
         throw 'Renaming the active scenario should keep daily progress'
+    }
+
+    # Simulate a fresh sign-in halfway through a break on a disposable Windows runner.
+    # Only use logoff, with a five-minute deadline and immediate cleanup.
+    $settings.Remove('DailyShutdownMinute')
+    $settings.PasswordSeconds = 300
+    $settings.ActiveScenarioId = [Guid]::Empty.ToString()
+    $saved = Invoke-ControlTime -Command save -Password $password -Settings $settings
+    if ($saved.Error -or $saved.Settings.ShutDownOnLimit -or $saved.Settings.DailyShutdownMinute) {
+        throw 'Unable to prepare the break test'
+    }
+    Stop-Service ControlTime
+    $now = [DateTimeOffset]::UtcNow
+    @{
+        Day = $now.ToString('yyyy-MM-dd')
+        ResetRequest = $saved.Settings.ResetRequest
+        Session = 0
+        UsedSeconds = 3600
+        FinishedAt = $now.AddMinutes(-90).ToString('o')
+    } | ConvertTo-Json | Set-Content -LiteralPath $usagePath -Encoding utf8NoBOM
+    Start-Service ControlTime
+    $window = Start-Process (Join-Path $installPath 'app\ControlTime.exe') -ArgumentList '--tray' -PassThru
+    try {
+        for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Milliseconds 300
+            $window.Refresh()
+            if ($window.HasExited) { throw 'The dashboard exited during a break' }
+            if ($window.MainWindowHandle -ne 0 -and $i -ge 5) { break }
+        }
+        $status = Invoke-ControlTime -Command status
+        if (-not $status.Blocked -or $status.Timer.Restriction -ne 1 -or
+            $status.Timer.EnforcementSeconds -lt 270 -or $status.Timer.EnforcementSeconds -gt 300 -or
+            $status.Timer.SecondsLeft -gt 5400 -or $status.Timer.SecondsLeft -lt 5300 -or
+            $window.MainWindowHandle -eq 0) {
+            throw "Expected a visible dashboard during the restored break. $($status.Message)"
+        }
+        $status = Invoke-ControlTime -Command parent -Password $password
+        if (-not $status.ParentMode -or $status.Blocked) { throw 'Password did not cancel the countdown' }
+    } finally {
+        Stop-Service ControlTime
+        if (-not $window.HasExited) { Stop-Process -Id $window.Id -Force }
+        $window.Dispose()
     }
 } catch {
     Write-Host "::error::$($_.Exception.GetBaseException().Message)"

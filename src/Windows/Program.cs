@@ -8,14 +8,20 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
-        if (args is ["--service"])
+        string option = args.Length == 1 ? args[0] : "";
+        if (option == "--service")
         {
             ServiceBase.Run(new ControlService());
             return;
         }
 
+#if NETFRAMEWORK
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+#else
         ApplicationConfiguration.Initialize();
-        if (args is ["--setup"])
+#endif
+        if (option == "--setup")
         {
             SetUp();
             return;
@@ -24,8 +30,8 @@ internal static class Program
         using var instance = new Mutex(true, @"Local\ControlTimeDashboard", out bool first);
         using var show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\ControlTimeShow");
         if (first)
-            Application.Run(new Dashboard(args is ["--tray"], show));
-        else if (args is not ["--tray"])
+            Application.Run(new Dashboard(option == "--tray", show));
+        else if (option != "--tray")
             show.Set();
     }
 

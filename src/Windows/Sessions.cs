@@ -38,7 +38,7 @@ internal static class Sessions
 
                 if (!WTSQuerySessionInformationW(IntPtr.Zero, entry.Id, WtsUserName, out var user, out var bytes))
                 {
-                    int error = Marshal.GetLastPInvokeError();
+                    int error = Marshal.GetLastWin32Error();
                     if (error is 7022 or 1312) // The session ended while enumerating.
                         continue;
                     throw new Win32Exception(error, "Не удалось прочитать сеанс Windows (код " + error + ").");
@@ -67,7 +67,7 @@ internal static class Sessions
     {
         if (!WTSLogoffSession(IntPtr.Zero, sessionId, false))
         {
-            int error = Marshal.GetLastPInvokeError();
+            int error = Marshal.GetLastWin32Error();
             if (error != 7022)
                 throw new Win32Exception(error);
         }

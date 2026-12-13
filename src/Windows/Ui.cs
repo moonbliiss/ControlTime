@@ -160,8 +160,22 @@ internal static class Ui
             }
             return;
         }
+#if NETFRAMEWORK
+        // Windows 7 does not include Segoe MDL2 Assets.
+        using var font = new Font("Segoe UI Symbol", size);
+        string icon = symbol switch
+        {
+            Glyph.Home => "⌂", Glyph.Calendar => "▦", Glyph.Clock => "◷", Glyph.Power => "○",
+            Glyph.People => "♟", Glyph.Lock => "◆", Glyph.Pause => "Ⅱ", Glyph.Play => "▶",
+            Glyph.Check => "✓", Glyph.Add => "+", Glyph.Delete => "×", Glyph.Eye => "◉",
+            Glyph.Hide => "⊘", Glyph.Previous => "‹", Glyph.Next => "›", Glyph.Arrow => "→",
+            Glyph.Key => "⚿", Glyph.More => "…", Glyph.Edit => "✎", _ => ""
+        };
+#else
         using var font = new Font("Segoe MDL2 Assets", size);
-        TextRenderer.DrawText(graphics, ((char)symbol).ToString(), font, area, color,
+        string icon = ((char)symbol).ToString();
+#endif
+        TextRenderer.DrawText(graphics, icon, font, area, color,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
     }
 

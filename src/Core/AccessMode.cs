@@ -2,10 +2,11 @@ namespace ControlTime;
 
 public sealed class AccessMode
 {
-    public const int LoginGraceSeconds = 30;
-
+    // Windows may delay launching applications registered in Run after sign-in.
+    public const int StartupWaitSeconds = 20;
     private int? session;
-    private bool hadChildAccess;
+    private bool dashboardReady;
+    private long? latestStart;
     private long? deadline;
     public bool IsParent { get; private set; }
 
@@ -15,42 +16,46 @@ public sealed class AccessMode
             return;
 
         session = activeSession;
+        dashboardReady = false;
         if (IsParent)
             UseChildMode();
-        if (deadline is null)
-            hadChildAccess = false;
+    }
+
+    public void DashboardReady(int sessionId)
+    {
+        if (session == sessionId)
+            dashboardReady = true;
     }
 
     public void UseParentMode()
     {
         IsParent = true;
-        hadChildAccess = false;
-        deadline = null;
+        latestStart = deadline = null;
     }
 
-    public void UseChildMode()
-    {
-        if (!IsParent)
-            return;
+    public void UseChildMode() => IsParent = false;
 
-        IsParent = false;
-        hadChildAccess = false;
-        deadline = null;
-    }
-
-    public int? SecondsBeforeShutdown(bool childAllowed, long monotonicMilliseconds)
+    public int? SecondsBeforeShutdown(bool childAllowed, long monotonicMilliseconds,
+        int passwordSeconds = Settings.DefaultPasswordSeconds)
     {
         if (session is null || IsParent)
             return null;
 
         if (childAllowed)
         {
-            hadChildAccess = true;
-            deadline = null;
+            latestStart = deadline = null;
             return null;
         }
 
-        deadline ??= monotonicMilliseconds + (hadChildAccess ? 0 : LoginGraceSeconds * 1000);
+        // Neither another poll nor switching sessions can extend a pending countdown.
+        if (deadline is null)
+        {
+            latestStart ??= monotonicMilliseconds + StartupWaitSeconds * 1000L;
+            if (!dashboardReady && monotonicMilliseconds < latestStart.Value)
+                return passwordSeconds;
+
+            deadline = Math.Min(monotonicMilliseconds, latestStart.Value) + passwordSeconds * 1000L;
+        }
         long remaining = Math.Max(0, deadline.Value - monotonicMilliseconds);
         return (int)((remaining + 999) / 1000);
     }

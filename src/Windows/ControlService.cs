@@ -8,6 +8,7 @@ namespace ControlTime;
 internal sealed class ControlService : ServiceBase
 {
     public const string Name = "ControlTime";
+    private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly object sync = new();
     private readonly AccessMode mode = new();
     private readonly HashSet<int> locked = [];
@@ -61,7 +62,7 @@ internal sealed class ControlService : ServiceBase
 
     private async Task Run(CancellationToken token)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        long nextTick = clock.ElapsedMilliseconds;
         try
         {
             do
@@ -77,7 +78,8 @@ internal sealed class ControlService : ServiceBase
                     {
                         Report(error);
                         int? remaining = configured
-                            ? mode.SecondsBeforeShutdown(false, Environment.TickCount64)
+                            ? mode.SecondsBeforeShutdown(false, clock.ElapsedMilliseconds,
+                                settingsForEditing?.PasswordSeconds ?? Settings.DefaultPasswordSeconds)
                             : null;
                         bool shutDown = settingsForEditing?.ShutDownOnLimit ?? true;
                         string action = shutDown ? "Выключение" : "Выход из Windows";
@@ -90,7 +92,9 @@ internal sealed class ControlService : ServiceBase
                             Enforce(sessionId, shutDown);
                     }
                 }
-            } while (await timer.WaitForNextTickAsync(token));
+                nextTick = Math.Max(nextTick + 1000, clock.ElapsedMilliseconds);
+                await Task.Delay((int)Math.Max(0, nextTick - clock.ElapsedMilliseconds), token);
+            } while (!token.IsCancellationRequested);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -138,7 +142,7 @@ internal sealed class ControlService : ServiceBase
                 await ServiceChannel.Write(pipe, response, timeout.Token).ConfigureAwait(false);
 
                 // Disconnect discards unread bytes. The client closes its end after reading the reply.
-                await pipe.ReadAsync(new byte[1], timeout.Token).ConfigureAwait(false);
+                await pipe.ReadAsync(new byte[1], 0, 1, timeout.Token).ConfigureAwait(false);
             }
             catch (Exception error) when (error is IOException or OperationCanceledException or JsonException)
             {
@@ -161,6 +165,11 @@ internal sealed class ControlService : ServiceBase
         if (session != activeSession && session != Sessions.ActiveConsole)
             return status with { Error = "Откройте ControlTime на экране ноутбука." };
 
+        if (request.Command == "dashboard")
+        {
+            mode.DashboardReady(session);
+            return status;
+        }
         if (request.Command == "status")
             return status;
         if ((request.Command != "save" && session != activeSession) || locked.Contains(session))
@@ -282,7 +291,7 @@ internal sealed class ControlService : ServiceBase
         if (decision.Usage != usage)
             Storage.Save(decision.Usage);
 
-        int? remaining = mode.SecondsBeforeShutdown(decision.Allowed, Environment.TickCount64);
+        int? remaining = mode.SecondsBeforeShutdown(decision.Allowed, clock.ElapsedMilliseconds, settings.PasswordSeconds);
         bool shutDown = settings.ShutDownOnLimit || decision.ForceShutdown;
         status = new(true, mode.IsParent, remaining is not null,
             Describe(settings, decision, remaining, shutDown), settings,
@@ -317,13 +326,13 @@ internal sealed class ControlService : ServiceBase
         int index = decision.Usage.Session;
         var session = index < settings.Sessions.Length ? settings.Sessions[index] : null;
         int duration = (session?.UseMinutes ?? 0) * 60;
-        int secondsLeft = Math.Clamp(duration - decision.Usage.UsedSeconds, 0, duration);
+        int secondsLeft = Math.Max(0, Math.Min(duration - decision.Usage.UsedSeconds, duration));
         if (decision.Restriction == AccessRestriction.Break && session is not null &&
             decision.Usage.FinishedAt is { } finished)
         {
             duration = session.BreakMinutes * 60;
-            secondsLeft = Math.Clamp((int)Math.Ceiling((finished.AddMinutes(session.BreakMinutes) - now).TotalSeconds),
-                0, duration);
+            int remaining = (int)Math.Ceiling((finished.AddMinutes(session.BreakMinutes) - now).TotalSeconds);
+            secondsLeft = Math.Max(0, Math.Min(remaining, duration));
         }
         return new(decision.Restriction, index, secondsLeft, duration, enforcementSeconds, shutDown);
     }
