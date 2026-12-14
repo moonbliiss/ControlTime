@@ -8,6 +8,9 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+#if NETFRAMEWORK
+        System.Net.ServicePointManager.SecurityProtocol = System.Net.SecurityProtocolType.Tls12;
+#endif
         string option = args.Length == 1 ? args[0] : "";
         if (option == "--service")
         {

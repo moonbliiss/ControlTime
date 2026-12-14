@@ -16,6 +16,11 @@ internal sealed class Dashboard : Form
     private SettingsPages? settingsPages;
     private int currentPage;
     private bool blocked;
+    private bool updateOffered;
+    private int? lastWarning;
+    private readonly AppUpdates updates = new();
+    private readonly UiButton bonus;
+    private readonly UiButton reset;
 
     public Dashboard(bool startHidden, EventWaitHandle showWindow)
     {
@@ -33,7 +38,8 @@ internal sealed class Dashboard : Form
         navigation =
         [
             Nav("Сегодня", Glyph.Home, 0), Nav("Сценарии", Glyph.Calendar, 1),
-            Nav("Запретные часы", Glyph.Clock, 2), Nav("Выключение", Glyph.Power, 3)
+            Nav("Запретные часы", Glyph.Clock, 2), Nav("Выключение", Glyph.Power, 3),
+            Nav("Настройки", Glyph.More, 4)
         ];
         var rail = new Panel { Dock = DockStyle.Left, Width = 187, BackColor = Ui.Rail, Padding = new Padding(11, 15, 11, 0) };
         var links = Ui.Layout();
@@ -42,6 +48,16 @@ internal sealed class Dashboard : Form
         var divider = new Panel { BackColor = Ui.Line, Dock = DockStyle.Fill, Margin = new Padding(5, 0, 5, 0) };
         links.AddRow(Ui.Space(10), 10);
         links.AddRow(divider, 1);
+        links.AddRow(Ui.Space(10), 10);
+        bonus = Ui.Button("Добавить время", () => ChangeToday(false), Glyph.Add, width: 165);
+        reset = Ui.Button("Сбросить лимит", () => ChangeToday(true), width: 165);
+        reset.AccessibleName = "Сбросить лимит на сегодня";
+        foreach (var button in new[] { bonus, reset })
+        {
+            button.Dock = DockStyle.Fill;
+            button.Margin = new Padding(0, 0, 0, 6);
+            links.AddRow(button, 42);
+        }
         links.AddRow(Ui.Space(0), -1);
         rail.Controls.Add(links);
 
@@ -98,7 +114,8 @@ internal sealed class Dashboard : Form
 
         if (page > 0 && settingsPages is null && status.Settings is { } settings)
         {
-            settingsPages = new SettingsPages(this, settings, Send);
+            settingsPages = new SettingsPages(this, settings, Send, updates);
+            settingsPages.RefreshStatus(status);
             content.Controls.Add(settingsPages);
         }
 
@@ -121,7 +138,7 @@ internal sealed class Dashboard : Form
 
         try
         {
-            var value = await ServiceChannel.Send(new Request("dashboard"));
+            var value = await ServiceChannel.Send(new Request("dashboard", Idle: Sessions.IsIdle()));
             if (value.Error is null)
                 Apply(value);
             else
@@ -157,6 +174,42 @@ internal sealed class Dashboard : Form
         {
             channel.Release();
         }
+    }
+
+    private void ChangeToday(bool clear)
+    {
+        if (!status.Configured) return;
+        using var prompt = new PasswordForm(clear ? "Сбросить лимит на сегодня" : "Добавить время",
+            clear ? "Сбросить" : "Добавить",
+            description: clear ? "Начать день заново без добавочных минут." : "Продлить дневной лимит или занятие.")
+            { KeepOnBlock = true };
+        var amount = new ComboBox
+        {
+            Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList,
+            AccessibleName = "Добавить минут", Items = { "15 минут", "30 минут", "60 минут" }, SelectedIndex = 0
+        };
+        if (!clear) prompt.AddField(amount);
+        else amount.Dispose();
+        prompt.SubmitAsync = async () =>
+        {
+            int minutes = clear ? 0 : new[] { 15, 30, 60 }[amount.SelectedIndex];
+            return (await Send(new Request(clear ? "reset" : "bonus", prompt.TakePassword(),
+                ExtraMinutes: minutes))).Error;
+        };
+        if (prompt.ShowOver(this) == DialogResult.OK)
+        {
+            SelectPage(0);
+            tray.ShowBalloonTip(4000, "ControlTime", clear ? "Лимит на сегодня сброшен." : "Время добавлено.",
+                ToolTipIcon.Info);
+        }
+    }
+
+    private async Task CheckForUpdates()
+    {
+        await updates.Check();
+        if (!IsDisposed && updates.CanInstall)
+            tray.ShowBalloonTip(8000, "Обновление ControlTime", "Откройте «Настройки», чтобы установить новую версию.",
+                ToolTipIcon.Info);
     }
 
     private void EnterParentMode()
@@ -201,6 +254,28 @@ internal sealed class Dashboard : Form
     private void Apply(Status value)
     {
         status = value;
+        if (value.Settings is { AutoUpdate: true } && !value.Blocked && updates.Due)
+            _ = CheckForUpdates();
+        if (value.Settings is { AutoUpdate: true } && value.ParentMode && updates.CanInstall
+            && !updateOffered && Visible && Enabled && currentPage == 0 && OwnedForms.Length == 0)
+        {
+            updateOffered = true;
+            BeginInvoke(new Action(() =>
+            {
+                if (status.ParentMode && MessageBox.Show(this,
+                    "Обновление загружено и проверено. Закрыть ControlTime и установить его сейчас?",
+                    "ControlTime", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                    updates.Install();
+            }));
+        }
+        if (Reminders.Crossed(lastWarning, value.WarningSeconds) is int minutes)
+        {
+            System.Media.SystemSounds.Exclamation.Play();
+            tray.ShowBalloonTip(9000, $"Осталось {minutes} мин", "Сохраните работу до окончания доступа.",
+                ToolTipIcon.Warning);
+        }
+        lastWarning = value.WarningSeconds;
+        settingsPages?.RefreshStatus(value);
         today.Apply(value, connected: true);
         if (blocked != value.Blocked)
         {
@@ -245,6 +320,8 @@ internal sealed class Dashboard : Form
 
     private void UpdateNavigation()
     {
+        reset.Enabled = bonus.Enabled = status.Settings is { } plan &&
+            (plan.GetDailyMinutes().HasValue || plan.Sessions.Length > 0);
         for (int i = 1; i < navigation.Length; i++)
             navigation[i].Enabled = !blocked && status.Settings is not null;
     }

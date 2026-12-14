@@ -63,6 +63,23 @@ internal static class Sessions
         return result;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LastInput
+    {
+        public uint Size;
+        public uint Tick;
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern bool GetLastInputInfo(ref LastInput input);
+
+    // GetLastInputInfo is scoped to the caller's interactive session, never session 0.
+    public static bool IsIdle()
+    {
+        var input = new LastInput { Size = (uint)Marshal.SizeOf<LastInput>() };
+        return GetLastInputInfo(ref input) && unchecked((uint)Environment.TickCount - input.Tick) >= 300_000;
+    }
+
     // Called by the interactive dashboard. The service pauses usage on SessionLock.
     [DllImport("user32.dll", ExactSpelling = true)]
     public static extern bool LockWorkStation();

@@ -14,7 +14,8 @@ public sealed record QuietHours(DayOfWeek StartDay, int StartMinute, int EndMinu
     }
 }
 
-public sealed record Scenario(Guid Id, string Name, SessionPlan[] Sessions, int? DailyMinutes = null)
+public sealed record Scenario(Guid Id, string Name, SessionPlan[] Sessions, int? DailyMinutes = null,
+    int[]? WeekMinutes = null)
 {
     public override string ToString() => Name;
 }
@@ -22,7 +23,8 @@ public sealed record Scenario(Guid Id, string Name, SessionPlan[] Sessions, int?
 public sealed record Settings(SessionPlan[] Sessions, QuietHours[] QuietHours,
     Guid ResetRequest, string TimeZoneId = "UTC", Scenario[]? Scenarios = null, Guid? ActiveScenarioId = null,
     bool ShutDownOnLimit = true, int? DailyShutdownMinute = null,
-    int PasswordSeconds = Settings.DefaultPasswordSeconds)
+    int PasswordSeconds = Settings.DefaultPasswordSeconds,
+    bool AutoPause = true, bool Warnings = true, bool AutoUpdate = true)
 {
     public const int DefaultPasswordSeconds = 30;
     public const int MinPasswordSeconds = 5;
@@ -33,7 +35,12 @@ public sealed record Settings(SessionPlan[] Sessions, QuietHours[] QuietHours,
     public Scenario[] GetScenarios() => Scenarios ?? [new(Guid.Empty, "Мой сценарий", Sessions)];
     public Guid GetActiveScenarioId() => ActiveScenarioId ?? Guid.Empty;
 
-    public int? GetDailyMinutes() => Scenarios?.FirstOrDefault(s => s.Id == GetActiveScenarioId())?.DailyMinutes;
+    public int? GetDailyMinutes(DayOfWeek? day = null)
+    {
+        var active = Scenarios?.FirstOrDefault(s => s.Id == GetActiveScenarioId());
+        return day is { } weekday && active?.DailyMinutes != null && active.WeekMinutes is { } week
+            ? week[((int)weekday + 6) % 7] : active?.DailyMinutes;
+    }
 
     public bool StartsNewPlan(Settings previous) =>
         previous.GetActiveScenarioId() != GetActiveScenarioId() ||
@@ -48,6 +55,7 @@ public sealed record Settings(SessionPlan[] Sessions, QuietHours[] QuietHours,
         if (scenarios.Length is < 1 or > MaxScenarios
             || scenarios.Any(s => s is null || string.IsNullOrWhiteSpace(s.Name) || s.Name.Length > 48
                 || s.DailyMinutes is < 1 or > 1440
+                || s.WeekMinutes is { } week && (week.Length != 7 || week.Any(m => m is < 0 or > 1440))
                 || s.Sessions is null || s.Sessions.Length > MaxSessions
                 || s.Sessions.Any(plan => plan is null || plan.UseMinutes is < 1 or > 1440
                     || plan.BreakMinutes is < 0 or > 1440))
@@ -75,7 +83,7 @@ public sealed record Settings(SessionPlan[] Sessions, QuietHours[] QuietHours,
 }
 
 public sealed record Usage(DateOnly Day, Guid ResetRequest, int Session, int UsedSeconds,
-    DateTimeOffset? FinishedAt);
+    DateTimeOffset? FinishedAt, int BonusMinutes = 0, DateTimeOffset? LastUtc = null);
 public enum AccessRestriction { None, Break, DayComplete, QuietHours, DailyShutdown }
 
 public sealed record Decision(Usage Usage, bool Allowed, string Reason, bool ForceShutdown = false)
@@ -85,6 +93,27 @@ public sealed record Decision(Usage Usage, bool Allowed, string Reason, bool For
 
 public static class Policy
 {
+    public static int? Minutes(Settings settings, Usage usage, DayOfWeek day)
+    {
+        int? minutes = settings.GetDailyMinutes(day);
+        if (!minutes.HasValue && usage.Session >= 0 && usage.Session < settings.Sessions.Length)
+            minutes = settings.Sessions[usage.Session].UseMinutes;
+        return minutes + usage.BonusMinutes;
+    }
+
+    public static Usage ChangeToday(Settings settings, Usage? previous, DateTimeOffset now,
+        TimeZoneInfo zone, int extra)
+    {
+        var current = Evaluate(settings, previous, now, zone, false).Usage;
+        if (extra == 0)
+            return current with { Session = 0, UsedSeconds = 0, BonusMinutes = 0, FinishedAt = null };
+        if (extra is not (15 or 30 or 60) || current.BonusMinutes + extra > 1440)
+            throw new InvalidDataException("Проверьте количество дополнительных минут.");
+        if (!settings.GetDailyMinutes().HasValue && current.Session >= settings.Sessions.Length)
+            throw new InvalidDataException("В активном сценарии нет лимита времени.");
+        return current with { BonusMinutes = current.BonusMinutes + extra, FinishedAt = null };
+    }
+
     public static Decision Evaluate(Settings settings, Usage? previous, DateTimeOffset now,
         TimeZoneInfo zone, bool childUsingComputer)
     {
@@ -98,10 +127,10 @@ public static class Policy
             return new Decision(usage, false, "Наступило время ежедневного выключения.", ForceShutdown: true)
                 { Restriction = AccessRestriction.DailyShutdown };
 
-        if (settings.GetDailyMinutes() is int budget)
+        if (settings.GetDailyMinutes(local.DayOfWeek) is int budget)
         {
             // Use only accumulated seconds. Increasing a depleted budget unlocks the difference.
-            if (usage.UsedSeconds >= budget * 60)
+            if (usage.UsedSeconds >= (budget + usage.BonusMinutes) * 60)
                 return new Decision(usage, false, "Дневной лимит исчерпан.") { Restriction = AccessRestriction.DayComplete };
             if (settings.QuietHours.Any(window => window.Contains(local)))
                 return new Decision(usage, false, "Сейчас действует запрет по расписанию.")
@@ -120,7 +149,7 @@ public static class Policy
         while (usage.Session < settings.Sessions.Length)
         {
             var session = settings.Sessions[usage.Session];
-            if (usage.UsedSeconds < session.UseMinutes * 60 && usage.FinishedAt is null)
+            if (usage.UsedSeconds < (session.UseMinutes + usage.BonusMinutes) * 60 && usage.FinishedAt is null)
                 break;
 
             if (usage.Session == settings.Sessions.Length - 1)
@@ -136,7 +165,7 @@ public static class Policy
                     "Перерыв до " + TimeZoneInfo.ConvertTime(finished.AddMinutes(session.BreakMinutes), zone).ToString("HH:mm") + ".")
                     { Restriction = AccessRestriction.Break };
 
-            usage = usage with { Session = usage.Session + 1, UsedSeconds = 0, FinishedAt = null };
+            usage = usage with { Session = usage.Session + 1, UsedSeconds = 0, BonusMinutes = 0, FinishedAt = null };
         }
 
         if (usage.Session >= settings.Sessions.Length)
@@ -149,7 +178,7 @@ public static class Policy
         if (childUsingComputer)
         {
             int seconds = usage.UsedSeconds + 1;
-            DateTimeOffset? finished = seconds == settings.Sessions[usage.Session].UseMinutes * 60
+            DateTimeOffset? finished = seconds == (settings.Sessions[usage.Session].UseMinutes + usage.BonusMinutes) * 60
                 ? now.AddSeconds(1)
                 : null;
             usage = usage with { UsedSeconds = seconds, FinishedAt = finished };

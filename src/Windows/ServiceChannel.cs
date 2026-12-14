@@ -10,11 +10,12 @@ using Microsoft.Win32.SafeHandles;
 namespace ControlTime;
 
 internal sealed record Request(string Command, string? Password = null, Settings? Settings = null,
-    bool ResetToday = false);
+    bool ResetToday = false, int ExtraMinutes = 0, string? NewPassword = null, bool Idle = false);
 internal sealed record Status(bool Configured, bool ParentMode, bool Blocked, string Message,
-    Settings? Settings = null, string? Error = null, ScheduleTimer? Timer = null);
+    Settings? Settings = null, string? Error = null, ScheduleTimer? Timer = null,
+    string? ClockText = null, bool Idle = false, int? WarningSeconds = null);
 internal sealed record ScheduleTimer(AccessRestriction Restriction, int Session, int SecondsLeft, int DurationSeconds,
-    int? EnforcementSeconds, bool ShutDown);
+    int? EnforcementSeconds, bool ShutDown, int BonusMinutes = 0);
 
 internal static class ServiceChannel
 {
@@ -64,9 +65,24 @@ internal static class ServiceChannel
 
         await Write(pipe, request, token).ConfigureAwait(false);
         // Old CPUs may need several seconds for PBKDF2. Keep ordinary polling short.
-        cancellation.CancelAfter(TimeSpan.FromSeconds(request.Command is "parent" or "save" ? 60 : 5));
+        cancellation.CancelAfter(TimeSpan.FromSeconds(request.Password != null ? 60 : 5));
         return await Read<Status>(pipe, token).ConfigureAwait(false);
     }
+
+    // A client cannot obtain an idle pause simply by sending a flag on the public pipe.
+    public static bool InstalledDashboard(NamedPipeServerStream pipe)
+    {
+        try
+        {
+            if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out int id)) return false;
+            using var client = System.Diagnostics.Process.GetProcessById(id);
+            return string.Equals(client.MainModule?.FileName, Application.ExecutablePath, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception) { return false; }
+    }
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out int processId);
 
     public static int ClientSession(NamedPipeServerStream pipe)
     {

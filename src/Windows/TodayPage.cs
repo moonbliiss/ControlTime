@@ -199,6 +199,8 @@ internal sealed class TodayPage : UserControl
         var scenario = settings?.GetScenarios().FirstOrDefault(s => s.Id == settings.GetActiveScenarioId());
         var sessions = settings?.Sessions ?? [];
         int? budget = scenario?.DailyMinutes;
+        if (budget.HasValue && timer != null)
+            budget = timer.DurationSeconds / 60;
         bool isBreak = timer?.Restriction == AccessRestriction.Break;
         bool denied = status.Blocked || timer is { Restriction: not AccessRestriction.None };
         bool showTimer = connected && !status.ParentMode && timer is { DurationSeconds: > 0 } && (isBreak || !denied);
@@ -217,7 +219,7 @@ internal sealed class TodayPage : UserControl
         }
         else if (showTimer && timer is not null)
         {
-            SetBadge(isBreak ? "Ⅱ  Перерыв" : "✓  Детский режим", isBreak ? Ui.Amber : Color.White,
+            SetBadge(status.Idle ? "Ⅱ  Автопауза" : isBreak ? "Ⅱ  Перерыв" : "✓  Детский режим", isBreak ? Ui.Amber : Color.White,
                 isBreak ? Color.FromArgb(255, 227, 184) : Ui.Green);
             timerCard.BackColor = isBreak ? Ui.Cream : Ui.Mint;
             bool followedByBreak = timer.Session < sessions.Length - 1 && sessions[timer.Session].BreakMinutes > 0;
@@ -229,6 +231,10 @@ internal sealed class TodayPage : UserControl
             timerDetail.Text = budget.HasValue ? $"Дневной лимит — {budget} мин" : isBreak && timer.Session + 1 < sessions.Length
                 ? $"Следующее занятие — {sessions[timer.Session + 1].UseMinutes} мин"
                 : $"Сценарий «{scenario?.Name}»";
+            if (timer.BonusMinutes > 0 && !isBreak)
+                timerDetail.Text = $"+{timer.BonusMinutes} мин сегодня · всего {timer.DurationSeconds / 60} мин";
+            if (status.Idle)
+                timerDetail.Text = "Для продолжения пошевелите мышью";
             meter.Set(timer.SecondsLeft, timer.DurationSeconds, isBreak);
         }
         else if (denied)
@@ -298,7 +304,7 @@ internal sealed class TodayPage : UserControl
         for (int i = 0; i < sessions.Length; i++)
         {
             bool done = finished || i < index || i == index && isBreak;
-            steps.Add(new($"{sessions[i].UseMinutes} мин", false, done, active && i == index));
+            steps.Add(new($"{sessions[i].UseMinutes + (i == index ? timer?.BonusMinutes ?? 0 : 0)} мин", false, done, active && i == index));
             if (i < sessions.Length - 1 && sessions[i].BreakMinutes > 0)
                 steps.Add(new($"Перерыв {Ui.BreakDuration(sessions[i].BreakMinutes)}", true, finished || i < index,
                     !parent && isBreak && i == index));

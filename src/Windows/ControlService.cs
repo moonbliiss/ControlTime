@@ -15,6 +15,10 @@ internal sealed class ControlService : ServiceBase
     private CancellationTokenSource? cancellation;
     private Task? worker;
     private Task? listener;
+    private Task? timeSync;
+    private readonly ScheduleClock scheduleClock = new();
+    private long idleUntil;
+    private long lastSync = -1;
     private string? lastError;
     private bool shutdownRequested;
     private bool configured;
@@ -34,6 +38,7 @@ internal sealed class ControlService : ServiceBase
         cancellation = new CancellationTokenSource();
         worker = Task.Run(() => Run(cancellation.Token));
         listener = Task.Run(() => OpenChannel(cancellation.Token));
+        timeSync = Task.Run(() => SyncTime(cancellation.Token));
     }
 
     protected override void OnStop()
@@ -41,6 +46,7 @@ internal sealed class ControlService : ServiceBase
         cancellation?.Cancel();
         worker?.GetAwaiter().GetResult();
         listener?.GetAwaiter().GetResult();
+        timeSync?.GetAwaiter().GetResult();
         cancellation?.Dispose();
     }
 
@@ -59,6 +65,30 @@ internal sealed class ControlService : ServiceBase
                 UpdateSession(null);
         }
     }
+
+    private async Task SyncTime(CancellationToken token)
+    {
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                var sample = await InternetTime.Read(token);
+                if (sample.HasValue)
+                {
+                    lock (sync)
+                    {
+                        lastSync = clock.ElapsedMilliseconds;
+                        scheduleClock.Synchronize(sample.Value, lastSync);
+                    }
+                }
+                await Task.Delay(TimeSpan.FromMinutes(sample.HasValue ? 60 : 5), token);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
+
+    private DateTimeOffset Now(Usage? usage) =>
+        scheduleClock.Read(clock.ElapsedMilliseconds, DateTimeOffset.UtcNow, usage?.LastUtc);
 
     private async Task Run(CancellationToken token)
     {
@@ -140,6 +170,8 @@ internal sealed class ControlService : ServiceBase
                     request = await ServiceChannel.Read<Request>(pipe, receive.Token).ConfigureAwait(false);
                 }
 
+                if (request.Idle && !ServiceChannel.InstalledDashboard(pipe))
+                    request = request with { Idle = false };
                 // Password verification and durable writes must not consume the reply timeout.
                 Status response;
                 lock (sync)
@@ -193,6 +225,8 @@ internal sealed class ControlService : ServiceBase
         if (request.Command == "dashboard")
         {
             mode.DashboardReady(session);
+            if (session == activeSession)
+                idleUntil = request.Idle ? clock.ElapsedMilliseconds + 2000 : 0;
             return status;
         }
         if (request.Command == "status")
@@ -210,15 +244,17 @@ internal sealed class ControlService : ServiceBase
             return status;
         }
 
-        if (request.Command is not ("parent" or "save"))
+        if (request.Command is not ("parent" or "save" or "bonus" or "reset" or "password"))
             return status with { Error = "Неизвестная команда ControlTime." };
 
         var profile = Storage.ReadProfile();
         if (profile is null)
             return status with { Error = "Сначала задайте родительский пароль." };
 
-        var now = DateTimeOffset.UtcNow;
+        var now = Now(Storage.ReadUsage());
         var attempts = Storage.ReadAttempts();
+        if (attempts.RetryAt > now.AddSeconds(32))
+            Storage.Save(attempts = attempts with { RetryAt = now.AddSeconds(32) });
         if (now < attempts.RetryAt)
         {
             int wait = (int)Math.Ceiling((attempts.RetryAt - now).TotalSeconds);
@@ -227,7 +263,7 @@ internal sealed class ControlService : ServiceBase
 
         if (!profile.Password.Matches(request.Password))
         {
-            Storage.Save(attempts.Failed(DateTimeOffset.UtcNow));
+            Storage.Save(attempts.Failed(Now(null)));
             return status with { Error = "Неверный родительский пароль." };
         }
 
@@ -238,6 +274,35 @@ internal sealed class ControlService : ServiceBase
         {
             mode.UseParentMode();
             return status = status with { ParentMode = true, Blocked = false, Message = "Родительский режим" };
+        }
+
+        if (request.Command == "password")
+        {
+            if (request.NewPassword is not { } replacement || !ParentPassword.ValidLength(replacement))
+                return status with { Error = "Новый пароль должен содержать от 4 до 128 символов." };
+            Storage.Save(profile with { Password = ParentPassword.Create(replacement) });
+            return status;
+        }
+
+        if (request.Command is "bonus" or "reset")
+        {
+            var plan = profile.Settings.WithActiveSessions();
+            var usage = Storage.ReadUsage();
+            var timestamp = Now(usage);
+            if (request.Command == "bonus" && request.ExtraMinutes == 0)
+                return status with { Error = "Выберите 15, 30 или 60 минут." };
+            try
+            {
+                var adjusted = Policy.ChangeToday(plan, usage, timestamp, plan.GetTimeZone(),
+                    request.Command == "reset" ? 0 : request.ExtraMinutes);
+                Storage.Save(adjusted with { LastUtc = timestamp });
+            }
+            catch (InvalidDataException error)
+            {
+                return status with { Error = error.Message };
+            }
+            Check(countSecond: false);
+            return status;
         }
 
         if (request.Settings is not { } settings)
@@ -284,11 +349,12 @@ internal sealed class ControlService : ServiceBase
         if (activeSession == session)
             return;
         activeSession = session;
+        idleUntil = 0;
         mode.UpdateSession(session);
         shutdownRequested = false;
     }
 
-    private void Check()
+    private void Check(bool countSecond = true)
     {
         var profile = Storage.ReadProfile();
         if (profile is null)
@@ -311,17 +377,31 @@ internal sealed class ControlService : ServiceBase
         UpdateSession(current?.Id);
         bool ready = activeSession is int sessionId && !locked.Contains(sessionId);
         var usage = Storage.ReadUsage();
-        var now = DateTimeOffset.UtcNow;
-        var decision = Policy.Evaluate(settings, usage, now,
-            zone, ready && !mode.IsParent);
-        if (decision.Usage != usage)
-            Storage.Save(decision.Usage);
+        var now = Now(usage);
+        var local = TimeZoneInfo.ConvertTime(now, zone).DateTime;
+        var today = DateOnly.FromDateTime(local);
+        // Repair a future date inherited from an incorrect clock without awarding a new quota.
+        var prior = usage;
+        if (scheduleClock.Synchronized && usage != null && usage.Day > today)
+            usage = usage with { Day = today, FinishedAt = usage.FinishedAt > now ? now : usage.FinishedAt };
+        bool idle = settings.AutoPause && ready && !mode.IsParent && clock.ElapsedMilliseconds < idleUntil;
+        var decision = Policy.Evaluate(settings, usage, now, zone,
+            countSecond && ready && !idle && !mode.IsParent);
+        if (decision.Usage != prior || prior?.LastUtc is not { } last || Math.Abs((now - last).TotalSeconds) >= 15)
+            Storage.Save(decision.Usage with { LastUtc = now });
 
         int? remaining = mode.SecondsBeforeShutdown(decision.Allowed, clock.ElapsedMilliseconds, settings.PasswordSeconds);
         bool shutDown = settings.ShutDownOnLimit || decision.ForceShutdown;
+        var timer = GetTimer(settings, decision, now, remaining, shutDown, local.DayOfWeek);
+        bool online = lastSync >= 0 && clock.ElapsedMilliseconds - lastSync < 65 * 60 * 1000;
+        string timeSource = online ? "Сверено по интернету" : "Автономный отсчёт";
         status = new(true, mode.IsParent, remaining is not null,
-            Describe(settings, decision, remaining, shutDown), settings,
-            Timer: GetTimer(settings, decision, now, remaining, shutDown));
+            Describe(settings, decision, remaining, shutDown, timer), settings, Timer: timer,
+            ClockText: $"{local:dd.MM.yyyy  HH:mm:ss}  ·  {timeSource}",
+            Idle: idle && decision.Allowed && timer.DurationSeconds > 0,
+            WarningSeconds: ready && decision.Allowed && !mode.IsParent && !idle
+                ? Reminders.SecondsLeft(settings, now, zone, timer.DurationSeconds > 0 ? timer.SecondsLeft : null)
+                : null);
         if (remaining is null)
             shutdownRequested = false;
         if (remaining != 0 || shutdownRequested || current is null)
@@ -347,11 +427,11 @@ internal sealed class ControlService : ServiceBase
     }
 
     private static ScheduleTimer GetTimer(Settings settings, Decision decision, DateTimeOffset now,
-        int? enforcementSeconds, bool shutDown)
+        int? enforcementSeconds, bool shutDown, DayOfWeek day)
     {
         int index = decision.Usage.Session;
         var session = index < settings.Sessions.Length ? settings.Sessions[index] : null;
-        int duration = (settings.GetDailyMinutes() ?? session?.UseMinutes ?? 0) * 60;
+        int duration = (Policy.Minutes(settings, decision.Usage, day) ?? 0) * 60;
         int secondsLeft = Math.Max(0, Math.Min(duration - decision.Usage.UsedSeconds, duration));
         if (decision.Restriction == AccessRestriction.Break && session is not null &&
             decision.Usage.FinishedAt is { } finished)
@@ -360,10 +440,10 @@ internal sealed class ControlService : ServiceBase
             int remaining = (int)Math.Ceiling((finished.AddMinutes(session.BreakMinutes) - now).TotalSeconds);
             secondsLeft = Math.Max(0, Math.Min(remaining, duration));
         }
-        return new(decision.Restriction, index, secondsLeft, duration, enforcementSeconds, shutDown);
+        return new(decision.Restriction, index, secondsLeft, duration, enforcementSeconds, shutDown, decision.Usage.BonusMinutes);
     }
 
-    private string Describe(Settings settings, Decision decision, int? remaining, bool shutDown)
+    private string Describe(Settings settings, Decision decision, int? remaining, bool shutDown, ScheduleTimer timer)
     {
         if (mode.IsParent)
             return "Родительский режим включён. Детское время не расходуется.";
@@ -373,17 +453,16 @@ internal sealed class ControlService : ServiceBase
             return decision.Reason;
 
         var name = settings.GetScenarios().Single(s => s.Id == settings.GetActiveScenarioId()).Name;
-        if (settings.GetDailyMinutes() is int budget)
+        if (settings.GetDailyMinutes().HasValue)
         {
-            var balance = TimeSpan.FromSeconds(budget * 60 - decision.Usage.UsedSeconds);
+            var balance = TimeSpan.FromSeconds(timer.SecondsLeft);
             return $"Дневной лимит · {name}. Осталось {(int)balance.TotalHours:00}:{balance.Minutes:00}:{balance.Seconds:00}.";
         }
         if (settings.Sessions.Length == 0)
             return $"Детский режим · {name}. Лимита занятий нет.";
 
         var usage = decision.Usage;
-        int secondsLeft = settings.Sessions[usage.Session].UseMinutes * 60 - usage.UsedSeconds;
-        var left = TimeSpan.FromSeconds(secondsLeft);
+        var left = TimeSpan.FromSeconds(timer.SecondsLeft);
         return $"Детский режим · {name}. Занятие {usage.Session + 1} из {settings.Sessions.Length}. Осталось {(int)left.TotalHours:00}:{left.Minutes:00}:{left.Seconds:00}.";
     }
 }

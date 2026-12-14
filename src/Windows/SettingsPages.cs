@@ -1,6 +1,6 @@
 namespace ControlTime;
 
-internal sealed class SettingsPages : UserControl
+internal sealed partial class SettingsPages : UserControl
 {
     private static readonly DayOfWeek[] Days = [DayOfWeek.Monday, DayOfWeek.Tuesday, DayOfWeek.Wednesday,
         DayOfWeek.Thursday, DayOfWeek.Friday, DayOfWeek.Saturday, DayOfWeek.Sunday];
@@ -25,7 +25,7 @@ internal sealed class SettingsPages : UserControl
     private readonly FlowLayoutPanel days = Ui.Row();
     private readonly ToolTip hints = new();
     private readonly Label timelineNote = Ui.Label("", 9, color: Ui.Muted);
-    private readonly Label[] feedback = [Ui.Label("", 9), Ui.Label("", 9), Ui.Label("", 9)];
+    private readonly Label[] feedback = [Ui.Label("", 9), Ui.Label("", 9), Ui.Label("", 9), Ui.Label("", 9)];
     private readonly Control[] pages;
     private readonly ComboBox timeZone = new() { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly RadioButton powerOff = new() { Text = "Выключить ПК", AutoSize = true, Margin = Padding.Empty };
@@ -38,9 +38,13 @@ internal sealed class SettingsPages : UserControl
         AccessibleName = "Время на ввод пароля в секундах", Width = 90, Margin = new Padding(0, 5, 0, 0)
     };
 
-    public SettingsPages(Form owner, Settings settings, Func<Request, Task<Status>> send)
+    public SettingsPages(Form owner, Settings settings, Func<Request, Task<Status>> send, AppUpdates updates)
     {
         this.owner = owner;
+        this.updates = updates;
+        autoPause.Checked = settings.AutoPause;
+        warnings.Checked = settings.Warnings;
+        autoUpdate.Checked = settings.AutoUpdate;
         this.send = send;
         scenarios = settings.GetScenarios().ToList();
         quietHours = settings.QuietHours.ToList();
@@ -64,7 +68,7 @@ internal sealed class SettingsPages : UserControl
         logOff.Checked = !powerOff.Checked;
 
         Dock = DockStyle.Fill;
-        pages = [BuildScenarios(), BuildQuietHours(), BuildShutdown()];
+        pages = [BuildScenarios(), BuildQuietHours(), BuildShutdown(), BuildPreferences()];
         Controls.AddRange(pages);
         ReloadScenarios(scenarios.FindIndex(s => s.Id == activeScenario));
         DrawIntervals();
@@ -285,6 +289,29 @@ internal sealed class SettingsPages : UserControl
 
     private void DrawBudget(int minutes)
     {
+        if (SelectedScenario?.WeekMinutes is { } week)
+        {
+            var strip = Ui.Row();
+            strip.Margin = new Padding(6, 8, 0, 12);
+            for (int i = 0; i < 7; i++)
+            {
+                var cell = new Surface(Ui.Soft, radius: 7) { Width = 64, Height = 60, Margin = new Padding(0, 0, 6, 0) };
+                var text = Ui.Label($"{ShortDays[i]}\n{week[i]}", 10, true, Ui.Purple);
+                text.AutoSize = false;
+                text.Dock = DockStyle.Fill;
+                text.TextAlign = ContentAlignment.MiddleCenter;
+                cell.Controls.Add(text);
+                strip.Controls.Add(cell);
+            }
+            timeline.AddRow(strip);
+            timeline.AddRow(Ui.Row(Ui.Button("Изменить минуты", EditWeek, Glyph.Edit), Ui.Button("Один лимит на все дни", () =>
+            {
+                if (SelectedScenario is not { } current) return;
+                scenarios[scenarioPicker.SelectedIndex] = current with { WeekMinutes = null };
+                DrawTimeline();
+            })));
+            return;
+        }
         var input = new NumericUpDown
         {
             Minimum = 1, Maximum = 1440, Value = minutes,
@@ -309,6 +336,9 @@ internal sealed class SettingsPages : UserControl
         var note = Ui.Label("Ребёнок сам выбирает, когда заниматься и делать перерывы.\nДля паузы нажмите Win + L. Лимит обновится в полночь.", 10, color: Ui.Muted);
         note.Margin = new Padding(10, 0, 0, 10);
         timeline.AddRow(note);
+        var byDay = Ui.Button("По дням недели", EditWeek, Glyph.Calendar);
+        byDay.Margin = new Padding(10, 0, 0, 6);
+        timeline.AddRow(byDay);
     }
 
     private void DrawTimeline()
@@ -754,7 +784,8 @@ internal sealed class SettingsPages : UserControl
                 ?? throw new InvalidDataException("Выберите часовой пояс на экране «Выключение».");
             int? cutoff = dailyShutdown.Checked ? Ui.Minute(shutdownTime) : null;
             settings = new Settings([], quietHours.ToArray(), Guid.Empty, zone, scenarios.ToArray(),
-                activeScenario, powerOff.Checked, cutoff, (int)passwordSeconds.Value).WithActiveSessions();
+                activeScenario, powerOff.Checked, cutoff, (int)passwordSeconds.Value,
+                autoPause.Checked, warnings.Checked, autoUpdate.Checked).WithActiveSessions();
         }
         catch (InvalidDataException error)
         {

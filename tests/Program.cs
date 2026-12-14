@@ -135,6 +135,59 @@ Expect(!Policy.Evaluate(Budget(60), progress, start.AddHours(6), zone, true).All
 Expect(Policy.Evaluate(daily, progress, start.AddHours(14), zone, true) is
     { Allowed: true, Usage.UsedSeconds: 1 }, "fresh budget at local midnight");
 
+Expect(legacy.AutoPause && legacy.AutoUpdate && legacy.Warnings, "upgraded profiles get the new options");
+var weekly = (daily with
+{
+    Scenarios = [daily.GetScenarios()[0] with { WeekMinutes = [90, 90, 90, 90, 0, 180, 120] }]
+}).WithActiveSessions();
+var weekCopy = JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(weekly))!.WithActiveSessions();
+Expect(weekCopy.GetDailyMinutes(DayOfWeek.Monday) == 90 && weekCopy.GetDailyMinutes(DayOfWeek.Saturday) == 180
+    && weekCopy.GetDailyMinutes(DayOfWeek.Sunday) == 120, "weekdays round-trip in Monday-first order");
+Expect(!Policy.Evaluate(weekly, null, start.AddDays(4), zone, true).Allowed, "zero-minute Friday");
+Expect(Policy.Evaluate(weekly, progress! with { Day = DateOnly.FromDateTime(start.AddDays(5).Date) },
+    start.AddDays(5), zone, true).Allowed, "longer Saturday");
+foreach (int bonus in new[] { 15, 30, 60 })
+{
+    var extra = Policy.ChangeToday(weekly, progress, start.AddHours(6), zone, bonus);
+    Expect(Policy.Minutes(weekly, extra, DayOfWeek.Monday) == 90 + bonus &&
+        Policy.Evaluate(weekly, extra, start.AddHours(6), zone, true).Allowed, "extend a completed day");
+    Expect(Policy.Evaluate(weekly, extra, start.AddDays(1), zone, false).Usage.BonusMinutes == 0,
+        "extra time expires at midnight");
+    Expect(Policy.ChangeToday(weekly, extra, start.AddHours(6), zone, 0) is
+        { UsedSeconds: 0, Session: 0, BonusMinutes: 0, FinishedAt: null }, "manual reset clears the extra time");
+}
+var schedule = new Settings([new(1, 10), new(1, 0)], [], Guid.Empty);
+var finished = new Usage(DateOnly.FromDateTime(start.Date), Guid.Empty, 0, 60, start);
+var extended = Policy.ChangeToday(schedule, finished, start, zone, 15);
+Expect(Policy.Evaluate(schedule, extended, start, zone, true) is
+    { Allowed: true, Usage.UsedSeconds: 61, Usage.BonusMinutes: 15 }, "add time during a break");
+var extendedEnd = extended with { UsedSeconds = 960, FinishedAt = start.AddMinutes(15) };
+Expect(Policy.Evaluate(schedule, extendedEnd, start.AddMinutes(26), zone, true).Usage is
+    { Session: 1, BonusMinutes: 0, UsedSeconds: 1 }, "bonus doesn't repeat across sessions");
+Expect(!Policy.Evaluate(window, Policy.ChangeToday(window, progress, start.AddHours(3), zone, 15),
+    start.AddHours(3), zone, true).Allowed, "bonus does not bypass quiet hours");
+
+var guarded = new ScheduleClock();
+Expect(guarded.Read(0, start.AddYears(-20), start) == start, "BIOS reset keeps last checkpoint");
+Expect(guarded.Read(60000, start.AddDays(5), null) == start.AddMinutes(1), "moving Windows forward is ignored");
+Expect(guarded.Read(90000, start.AddDays(-5), null) == start.AddSeconds(90), "moving Windows backward is ignored");
+guarded.Synchronize(start.AddHours(5), 90000);
+Expect(guarded.Read(91000, start, null) == start.AddHours(5).AddSeconds(1), "Internet time restores elapsed offline time");
+Expect(ScheduleClock.Consensus([null, start, start.AddDays(1)]) == null, "reject a lone or conflicting time");
+Expect(ScheduleClock.Consensus([start.AddDays(-1), start, start.AddSeconds(2)]) == start.AddSeconds(2),
+    "two agreeing sources outvote an outlier");
+Expect(Reminders.SecondsLeft(window, start.AddHours(3).AddMinutes(-5), zone, 600) == 300, "quiet hours warning");
+Expect(Reminders.SecondsLeft(weekly with { DailyShutdownMinute = 615 }, start, zone, null) == 900,
+    "daily shutdown warning without a running timer");
+Expect(Reminders.SecondsLeft(weekly with { Warnings = false }, start, zone, 60) == null, "warnings can be disabled");
+foreach (int threshold in new[] { 15, 5, 1 })
+{
+    int seconds = threshold * 60;
+    Expect(Reminders.Crossed(seconds + 1, seconds - 1) == threshold &&
+        Reminders.Crossed(seconds, seconds) == null && Reminders.Crossed(seconds, seconds - 1) == null,
+        "warning fires once even if a refresh is skipped");
+}
+
 var mode = new AccessMode();
 mode.UpdateSession(1);
 mode.DashboardReady(1);

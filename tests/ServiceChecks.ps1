@@ -1,8 +1,8 @@
 $ErrorActionPreference = 'Stop'
 
-function Invoke-ControlTime($Command, $Password, $Settings, $Delay = 0, $BeforeBody = 0) {
+function Invoke-ControlTime($Command, $Password, $Settings, $Delay = 0, $BeforeBody = 0, $Extra = 0, $NewPassword = $null, $Idle = $false) {
     $rights = [System.IO.Pipes.PipeAccessRights]'ReadWrite, ReadPermissions, Synchronize'
-    $request = @{ Command = $Command; Password = $Password; Settings = $Settings } |
+    $request = @{ Command = $Command; Password = $Password; Settings = $Settings; ExtraMinutes = $Extra; NewPassword = $NewPassword; Idle = $Idle } |
         ConvertTo-Json -Depth 6 -Compress
     $request = [Text.Encoding]::UTF8.GetBytes($request)
     $timeout = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(30))
@@ -165,6 +165,33 @@ try {
             throw 'The dashboard did not persist the edited budget'
         }
     }
+
+    $settings.Scenarios[1].WeekMinutes = @(80, 80, 80, 80, 80, 80, 80)
+    $status = Invoke-ControlTime -Command save -Password $password -Settings $settings
+    if ($status.Error -or $status.Settings.Scenarios[1].WeekMinutes.Count -ne 7) { throw 'Week not saved' }
+    $status = Invoke-ControlTime -Command bonus -Password $password -Extra 15
+    if ($status.Error -or $status.Timer.DurationSeconds -ne 5700 -or $status.Timer.BonusMinutes -ne 15) {
+        throw "Bonus not applied: $($status.Error)"
+    }
+    $status = Invoke-ControlTime -Command reset -Password $password
+    if ($status.Error -or $status.Timer.SecondsLeft -ne 4800 -or $status.Timer.BonusMinutes -ne 0) {
+        throw 'Reset did not restore the weekly budget'
+    }
+    $status = Invoke-ControlTime -Command dashboard -Idle $true
+    Start-Sleep -Milliseconds 1300
+    $status = Invoke-ControlTime -Command status
+    if ($status.Idle -or -not $status.ClockText -or $status.Timer.SecondsLeft -ge 4800) {
+        throw 'An unrelated pipe client paused the timer or the clock is unavailable'
+    }
+
+    $status = Invoke-ControlTime -Command password -Password $password -NewPassword '321'
+    if (-not $status.Error) { throw 'Short replacement accepted' }
+    $status = Invoke-ControlTime -Command password -Password $password -NewPassword '7531'
+    if ($status.Error) { throw "Password change failed: $($status.Error)" }
+    $old = Invoke-ControlTime -Command reset -Password $password
+    if ($old.Error -ne 'Неверный родительский пароль.') { throw 'Old password still valid' }
+    Start-Sleep -Milliseconds 2300
+    $password = '7531'
 
     # Simulate a fresh sign-in halfway through a break on a disposable Windows runner.
     # Only use logoff, with a five-minute deadline and immediate cleanup.
