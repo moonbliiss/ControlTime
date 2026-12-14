@@ -14,7 +14,7 @@ public sealed record QuietHours(DayOfWeek StartDay, int StartMinute, int EndMinu
     }
 }
 
-public sealed record Scenario(Guid Id, string Name, SessionPlan[] Sessions)
+public sealed record Scenario(Guid Id, string Name, SessionPlan[] Sessions, int? DailyMinutes = null)
 {
     public override string ToString() => Name;
 }
@@ -33,6 +33,12 @@ public sealed record Settings(SessionPlan[] Sessions, QuietHours[] QuietHours,
     public Scenario[] GetScenarios() => Scenarios ?? [new(Guid.Empty, "Мой сценарий", Sessions)];
     public Guid GetActiveScenarioId() => ActiveScenarioId ?? Guid.Empty;
 
+    public int? GetDailyMinutes() => Scenarios?.FirstOrDefault(s => s.Id == GetActiveScenarioId())?.DailyMinutes;
+
+    public bool StartsNewPlan(Settings previous) =>
+        previous.GetActiveScenarioId() != GetActiveScenarioId() ||
+        previous.GetDailyMinutes().HasValue != GetDailyMinutes().HasValue;
+
     public void Validate()
     {
         if (PasswordSeconds is < MinPasswordSeconds or > MaxPasswordSeconds)
@@ -41,6 +47,7 @@ public sealed record Settings(SessionPlan[] Sessions, QuietHours[] QuietHours,
         var scenarios = GetScenarios();
         if (scenarios.Length is < 1 or > MaxScenarios
             || scenarios.Any(s => s is null || string.IsNullOrWhiteSpace(s.Name) || s.Name.Length > 48
+                || s.DailyMinutes is < 1 or > 1440
                 || s.Sessions is null || s.Sessions.Length > MaxSessions
                 || s.Sessions.Any(plan => plan is null || plan.UseMinutes is < 1 or > 1440
                     || plan.BreakMinutes is < 0 or > 1440))
@@ -60,7 +67,8 @@ public sealed record Settings(SessionPlan[] Sessions, QuietHours[] QuietHours,
     {
         Validate();
         var active = GetScenarios().Single(s => s.Id == GetActiveScenarioId());
-        return this with { Sessions = active.Sessions };
+        // Preserve the saved schedule in the scenario while the daily budget is active.
+        return this with { Sessions = active.DailyMinutes.HasValue ? [] : active.Sessions };
     }
 
     public TimeZoneInfo GetTimeZone() => TimeZoneInfo.FindSystemTimeZoneById(TimeZoneId);
@@ -89,6 +97,19 @@ public static class Policy
         if (settings.DailyShutdownMinute is int cutoff && local.Hour * 60 + local.Minute >= cutoff)
             return new Decision(usage, false, "Наступило время ежедневного выключения.", ForceShutdown: true)
                 { Restriction = AccessRestriction.DailyShutdown };
+
+        if (settings.GetDailyMinutes() is int budget)
+        {
+            // Use only accumulated seconds. Increasing a depleted budget unlocks the difference.
+            if (usage.UsedSeconds >= budget * 60)
+                return new Decision(usage, false, "Дневной лимит исчерпан.") { Restriction = AccessRestriction.DayComplete };
+            if (settings.QuietHours.Any(window => window.Contains(local)))
+                return new Decision(usage, false, "Сейчас действует запрет по расписанию.")
+                    { Restriction = AccessRestriction.QuietHours };
+            if (childUsingComputer)
+                usage = usage with { UsedSeconds = usage.UsedSeconds + 1 };
+            return new Decision(usage, true, "");
+        }
 
         if (settings.Sessions.Length == 0)
             return settings.QuietHours.Any(window => window.Contains(local))

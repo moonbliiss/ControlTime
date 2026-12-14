@@ -10,7 +10,11 @@ internal sealed class SettingsPages : UserControl
     private readonly List<Scenario> scenarios;
     private readonly List<QuietHours> quietHours;
     private Guid activeScenario;
-    private Guid savedActiveScenario;
+    private Settings savedSettings;
+    private readonly RadioButton scheduled = new() { Text = "Занятия и перерывы", AutoSize = true };
+    private readonly RadioButton daily = new() { Text = "Дневной лимит", AutoSize = true };
+    private readonly UiButton addStage;
+    private readonly UiButton addBreak;
     private int selectedSession = -1;
     private int? draggedSession;
     private DayOfWeek? dayFilter;
@@ -40,7 +44,10 @@ internal sealed class SettingsPages : UserControl
         this.send = send;
         scenarios = settings.GetScenarios().ToList();
         quietHours = settings.QuietHours.ToList();
-        activeScenario = savedActiveScenario = settings.GetActiveScenarioId();
+        savedSettings = settings;
+        activeScenario = settings.GetActiveScenarioId();
+        addStage = Ui.Button("Занятие", AddSession, Glyph.Add);
+        addBreak = Ui.Button("Перерыв", AddBreak, Glyph.Add);
         passwordSeconds.Value = settings.PasswordSeconds;
         shutdownTime = Ui.TimeInput(settings.DailyShutdownMinute ?? 22 * 60);
         shutdownTime.Enabled = dailyShutdown.Checked = settings.DailyShutdownMinute is not null;
@@ -108,10 +115,11 @@ internal sealed class SettingsPages : UserControl
         more.Click += (_, _) => menu.Show(more, new Point(0, more.Height));
         toolbar.Controls.Add(more, 3, 0);
         page.AddRow(toolbar, 39);
+        scheduled.CheckedChanged += (_, _) => SelectMode(scheduled, false);
+        daily.CheckedChanged += (_, _) => SelectMode(daily, true);
+        page.AddRow(Ui.Row(scheduled, daily), 34);
         page.AddRow(ListCard(timeline), -1);
         page.AddRow(timelineNote);
-        var addStage = Ui.Button("Занятие", AddSession, Glyph.Add);
-        var addBreak = Ui.Button("Перерыв", AddBreak, Glyph.Add);
         AddFooter(page, 0, addStage, addBreak);
         return page;
     }
@@ -266,6 +274,43 @@ internal sealed class SettingsPages : UserControl
         scenarioPicker.EndUpdate();
     }
 
+    private void SelectMode(RadioButton option, bool useBudget)
+    {
+        if (!option.Checked || SelectedScenario is not { } scenario || scenario.DailyMinutes.HasValue == useBudget)
+            return;
+        scenarios[scenarioPicker.SelectedIndex] = scenario with { DailyMinutes = useBudget ? 90 : null };
+        DrawTimeline();
+        SetFeedback(0, "");
+    }
+
+    private void DrawBudget(int minutes)
+    {
+        var input = new NumericUpDown
+        {
+            Minimum = 1, Maximum = 1440, Value = minutes,
+            Width = 90, Margin = new Padding(12, 0, 7, 0), TextAlign = HorizontalAlignment.Center,
+            AccessibleName = "Дневной лимит в минутах", Font = Ui.Font(11, FontStyle.Bold)
+        };
+        var duration = Ui.Label("", 10, true, Ui.Purple);
+        duration.Margin = new Padding(8, 3, 0, 0);
+        void UpdateMinutes()
+        {
+            if (SelectedScenario is not { DailyMinutes: not null } current)
+                return;
+            int value = (int)input.Value;
+            scenarios[scenarioPicker.SelectedIndex] = current with { DailyMinutes = value };
+            duration.Text = value < 60 ? "" : value % 60 == 0 ? $"= {value / 60} ч" : $"= {value / 60} ч {value % 60} мин";
+        }
+        input.ValueChanged += (_, _) => UpdateMinutes();
+        UpdateMinutes();
+        var amount = Ui.Row(Ui.Label("Время на день", 11, true), input, Ui.Label("мин"), duration);
+        amount.Margin = new Padding(10, 10, 0, 12);
+        timeline.AddRow(amount);
+        var note = Ui.Label("Ребёнок сам выбирает, когда заниматься и делать перерывы.\nДля паузы нажмите Win + L. Лимит обновится в полночь.", 10, color: Ui.Muted);
+        note.Margin = new Padding(10, 0, 0, 10);
+        timeline.AddRow(note);
+    }
+
     private void DrawTimeline()
     {
         timeline.SuspendLayout();
@@ -278,26 +323,38 @@ internal sealed class SettingsPages : UserControl
             active.Text = isActive ? "✓  Активный" : "Сделать активным";
             active.Selected = isActive;
             active.Invalidate();
-            for (int i = 0; i < scenario.Sessions.Length; i++)
-            {
-                var session = scenario.Sessions[i];
-                timeline.AddRow(Stage(i, session.UseMinutes, isBreak: false), 39);
-                if (session.BreakMinutes > 0)
-                    timeline.AddRow(Stage(i, session.BreakMinutes, isBreak: true), 39);
-            }
-
-            if (scenario.Sessions.Length == 0)
-            {
-                var empty = Ui.Label("Добавьте занятие, чтобы составить план", 10, color: Ui.Muted);
-                empty.Margin = new Padding(8);
-                timeline.AddRow(empty);
-            }
-            timelineNote.Text = scenario.Sessions.LastOrDefault() is { BreakMinutes: > 0 }
-                ? "Добавьте следующее занятие, чтобы включить последний перерыв в план." : "";
-            timelineNote.Visible = timelineNote.Text.Length > 0;
+            bool budget = scenario.DailyMinutes.HasValue;
+            daily.Checked = budget;
+            scheduled.Checked = !budget;
+            addStage.Visible = addBreak.Visible = !budget;
+            if (scenario.DailyMinutes is int minutes)
+                DrawBudget(minutes);
+            else
+                DrawSessions(scenario);
+            timelineNote.Visible = !budget && timelineNote.Text.Length > 0;
         }
         timeline.ResumeLayout(true);
         scroll.AutoScrollPosition = new Point(-position.X, -position.Y);
+    }
+
+    private void DrawSessions(Scenario scenario)
+    {
+        for (int i = 0; i < scenario.Sessions.Length; i++)
+        {
+            var session = scenario.Sessions[i];
+            timeline.AddRow(Stage(i, session.UseMinutes, isBreak: false), 39);
+            if (session.BreakMinutes > 0)
+                timeline.AddRow(Stage(i, session.BreakMinutes, isBreak: true), 39);
+        }
+
+        if (scenario.Sessions.Length == 0)
+        {
+            var empty = Ui.Label("Добавьте занятие, чтобы составить план", 10, color: Ui.Muted);
+            empty.Margin = new Padding(8);
+            timeline.AddRow(empty);
+        }
+        timelineNote.Text = scenario.Sessions.LastOrDefault() is { BreakMinutes: > 0 }
+            ? "Добавьте следующее занятие, чтобы включить последний перерыв в план." : "";
     }
 
     private Control Stage(int index, int minutes, bool isBreak)
@@ -705,7 +762,7 @@ internal sealed class SettingsPages : UserControl
             return;
         }
 
-        string description = reset || activeScenario != savedActiveScenario
+        string description = reset || settings.StartsNewPlan(savedSettings)
             ? "Активный сценарий начнётся заново на сегодня."
             : "Подтвердите изменения паролем родителя.";
         using var prompt = new PasswordForm("Применить настройки", "Сохранить", description: description);
@@ -713,7 +770,7 @@ internal sealed class SettingsPages : UserControl
         {
             var response = await send(new Request("save", prompt.TakePassword(), settings, reset));
             if (response.Error is null)
-                savedActiveScenario = activeScenario;
+                savedSettings = settings;
             return response.Error;
         };
         if (prompt.ShowOver(owner) == DialogResult.OK)

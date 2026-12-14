@@ -27,6 +27,8 @@ internal sealed class TodayPage : UserControl
     private readonly FlowLayoutPanel chips = Ui.Row();
     private readonly UiButton previous = Ui.IconButton("Предыдущие этапы", Glyph.Previous, width: 30);
     private readonly UiButton next = Ui.IconButton("Следующие этапы", Glyph.Next, width: 30);
+    private readonly Label planHeading = Ui.Label("План на сегодня", 12, true);
+    private readonly UiButton pause = Ui.Button("Пауза · заблокировать ПК", glyph: Glyph.Pause, primary: true, width: 265);
     private readonly UiButton action = Ui.Button("", width: 200);
     private readonly TextBox password = PasswordForm.PasswordInput();
     private readonly UiButton signIn = Ui.Button("Войти", primary: true, width: 110);
@@ -86,7 +88,7 @@ internal sealed class TodayPage : UserControl
         enforcement.Margin = new Padding(0, 7, 0, 0);
         root.AddRow(enforcement);
         root.AddRow(Ui.Space(11), 11);
-        root.AddRow(Ui.Label("План на сегодня", 12, true));
+        root.AddRow(planHeading);
 
         var planRow = Ui.SingleRow();
         planRow.ColumnCount = 2;
@@ -151,6 +153,7 @@ internal sealed class TodayPage : UserControl
         {
             string value = password.Text;
             password.Clear();
+            signIn.Text = "Проверка…";
             signIn.Enabled = false;
             feedback.Text = "";
             try
@@ -159,19 +162,28 @@ internal sealed class TodayPage : UserControl
                 if (login.Visible)
                     feedback.Text = error ?? "";
             }
-            catch (Exception)
+            catch (Exception error)
             {
-                feedback.Text = "Служба ControlTime не ответила. Повторите попытку.";
+                feedback.Text = ServiceChannel.DescribeFailure(error);
             }
             finally
             {
+                signIn.Text = "Войти";
                 signIn.Enabled = true;
                 if (login.Visible)
                     password.Focus();
             }
         };
         var footer = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 9, 0, 0) };
+        pause.Dock = DockStyle.Left;
+        pause.Visible = false;
+        pause.Click += (_, _) =>
+        {
+            if (!Sessions.LockWorkStation())
+                ShowFeedback("Не удалось заблокировать компьютер. Для паузы нажмите Win + L.");
+        };
         footer.Controls.Add(action);
+        footer.Controls.Add(pause);
         footer.Controls.Add(login);
         root.AddRow(footer, 46);
         Controls.Add(root);
@@ -185,7 +197,8 @@ internal sealed class TodayPage : UserControl
         var timer = status.Timer;
         var settings = status.Settings;
         var scenario = settings?.GetScenarios().FirstOrDefault(s => s.Id == settings.GetActiveScenarioId());
-        var sessions = scenario?.Sessions ?? [];
+        var sessions = settings?.Sessions ?? [];
+        int? budget = scenario?.DailyMinutes;
         bool isBreak = timer?.Restriction == AccessRestriction.Break;
         bool denied = status.Blocked || timer is { Restriction: not AccessRestriction.None };
         bool showTimer = connected && !status.ParentMode && timer is { DurationSeconds: > 0 } && (isBreak || !denied);
@@ -208,12 +221,12 @@ internal sealed class TodayPage : UserControl
                 isBreak ? Color.FromArgb(255, 227, 184) : Ui.Green);
             timerCard.BackColor = isBreak ? Ui.Cream : Ui.Mint;
             bool followedByBreak = timer.Session < sessions.Length - 1 && sessions[timer.Session].BreakMinutes > 0;
-            timerTitle.Text = isBreak ? "До конца перерыва" : followedByBreak ? "До перерыва" : "До конца занятия";
+            timerTitle.Text = budget.HasValue ? "Осталось на сегодня" : isBreak ? "До конца перерыва" : followedByBreak ? "До перерыва" : "До конца занятия";
             var left = TimeSpan.FromSeconds(timer.SecondsLeft);
             time.Text = left.TotalHours >= 1 ? $"{(int)left.TotalHours:00}:{left.Minutes:00}:{left.Seconds:00}"
                 : $"{left.Minutes:00}:{left.Seconds:00}";
             time.ForeColor = isBreak ? Ui.Amber : Ui.Green;
-            timerDetail.Text = isBreak && timer.Session + 1 < sessions.Length
+            timerDetail.Text = budget.HasValue ? $"Дневной лимит — {budget} мин" : isBreak && timer.Session + 1 < sessions.Length
                 ? $"Следующее занятие — {sessions[timer.Session + 1].UseMinutes} мин"
                 : $"Сценарий «{scenario?.Name}»";
             meter.Set(timer.SecondsLeft, timer.DurationSeconds, isBreak);
@@ -233,7 +246,7 @@ internal sealed class TodayPage : UserControl
         else
         {
             SetBadge("✓  Детский режим", Color.White, Ui.Green);
-            string title = sessions.Length == 0 ? "Без лимита занятий" : "Детский режим";
+            string title = budget.HasValue ? "Дневной лимит" : sessions.Length == 0 ? "Без лимита занятий" : "Детский режим";
             SetNotice(title, scenario is not null ? $"Сценарий «{scenario.Name}»" : status.Message, Glyph.Clock, Ui.Mint);
         }
 
@@ -252,7 +265,9 @@ internal sealed class TodayPage : UserControl
         action.Symbol = !status.Configured ? Glyph.Add : status.ParentMode ? Glyph.Play : Glyph.People;
         action.Enabled = connected || status.Configured;
         action.Invalidate();
-        SetPlan(sessions, timer, status.ParentMode);
+        pause.Visible = connected && budget.HasValue && !denied && !status.ParentMode;
+        planHeading.Text = budget.HasValue ? "Дневной лимит" : "План на сегодня";
+        SetPlan(sessions, timer, status.ParentMode, budget);
     }
 
     private void SetBadge(string text, Color color, Color background)
@@ -271,13 +286,15 @@ internal sealed class TodayPage : UserControl
         noticeIcon.Symbol = glyph;
     }
 
-    private void SetPlan(SessionPlan[] sessions, ScheduleTimer? timer, bool parent)
+    private void SetPlan(SessionPlan[] sessions, ScheduleTimer? timer, bool parent, int? budget)
     {
         var steps = new List<PlanStep>();
         int index = timer?.Session ?? 0;
         bool isBreak = timer?.Restriction == AccessRestriction.Break;
         bool finished = timer?.Restriction == AccessRestriction.DayComplete;
         bool active = !parent && timer?.Restriction == AccessRestriction.None;
+        if (budget is int minutes)
+            steps.Add(new($"{minutes} мин в день · обновление в 00:00", false, finished, active));
         for (int i = 0; i < sessions.Length; i++)
         {
             bool done = finished || i < index || i == index && isBreak;

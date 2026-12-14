@@ -63,6 +63,10 @@ internal static class Sessions
         return result;
     }
 
+    // Called by the interactive dashboard. The service pauses usage on SessionLock.
+    [DllImport("user32.dll", ExactSpelling = true)]
+    public static extern bool LockWorkStation();
+
     public static void LogOff(int sessionId)
     {
         if (!WTSLogoffSession(IntPtr.Zero, sessionId, false))

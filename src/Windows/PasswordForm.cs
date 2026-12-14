@@ -7,7 +7,7 @@ internal sealed class PasswordForm : ModalDialog
     public PasswordForm(string title, string action = "Подтвердить", bool setup = false, string? description = null)
         : base(title, action, description)
     {
-        AddField(Ui.Label(setup ? "Новый пароль ControlTime (от 12 символов)" : "Пароль ControlTime"), 4);
+        AddField(Ui.Label(setup ? $"Новый пароль ControlTime (от {ParentPassword.MinimumLength} символов)" : "Пароль ControlTime"), 4);
         AddField(PasswordField(password));
         if (setup)
         {
@@ -15,7 +15,7 @@ internal sealed class PasswordForm : ModalDialog
             AddField(Ui.Label("Повторите пароль"), 4);
             AddField(PasswordField(confirmation));
             ValidateInput = () => ParentPassword.ValidLength(password.Text) && password.Text == confirmation.Text
-                ? null : "Введите одинаковый пароль длиной от 12 до 128 символов.";
+                ? null : $"Введите одинаковый пароль длиной от {ParentPassword.MinimumLength} до {ParentPassword.MaximumLength} символов.";
         }
         else
             ValidateInput = () => password.TextLength == 0 ? "Введите пароль ControlTime." : null;
@@ -32,7 +32,7 @@ internal sealed class PasswordForm : ModalDialog
 
     internal static TextBox PasswordInput() => new()
     {
-        UseSystemPasswordChar = true, MaxLength = 128, BorderStyle = BorderStyle.None,
+        UseSystemPasswordChar = true, MaxLength = ParentPassword.MaximumLength, BorderStyle = BorderStyle.None,
         BackColor = Ui.Canvas, ForeColor = Ui.Ink, AccessibleName = "Пароль ControlTime",
         Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(10, 0, 0, 0)
     };

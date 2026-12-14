@@ -9,6 +9,21 @@ internal static class PasswordDerivation
 {
     public static byte[] Derive(string value, byte[] salt, int iterations, int length)
     {
+        try
+        {
+            return DeriveNative(value, salt, iterations, length);
+        }
+        catch (Exception error) when (error is CryptographicException or EntryPointNotFoundException or DllNotFoundException)
+        {
+            // Some Windows 7 installations lack a working CNG PBKDF2 provider.
+            // Keep the salt, SHA-256, UTF-8 encoding and round count of existing profiles.
+            using var kdf = new Rfc2898DeriveBytes(value, salt, iterations, HashAlgorithmName.SHA256);
+            return kdf.GetBytes(length);
+        }
+    }
+
+    private static byte[] DeriveNative(string value, byte[] salt, int iterations, int length)
+    {
         const int hmac = 8;
         int result = BCryptOpenAlgorithmProvider(out var provider, "SHA256", null, hmac);
         if (result != 0)

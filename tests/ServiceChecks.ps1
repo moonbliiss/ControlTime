@@ -1,11 +1,11 @@
 $ErrorActionPreference = 'Stop'
 
-function Invoke-ControlTime($Command, $Password, $Settings, $Delay = 0) {
+function Invoke-ControlTime($Command, $Password, $Settings, $Delay = 0, $BeforeBody = 0) {
     $rights = [System.IO.Pipes.PipeAccessRights]'ReadWrite, ReadPermissions, Synchronize'
     $request = @{ Command = $Command; Password = $Password; Settings = $Settings } |
         ConvertTo-Json -Depth 6 -Compress
     $request = [Text.Encoding]::UTF8.GetBytes($request)
-    $timeout = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(5))
+    $timeout = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(30))
     $pipe = [System.IO.Pipes.NamedPipeClientStream]::new(
         '.', 'ControlTime.Parent.v2', $rights,
         [System.IO.Pipes.PipeOptions]::Asynchronous,
@@ -21,6 +21,7 @@ function Invoke-ControlTime($Command, $Password, $Settings, $Delay = 0) {
 
         $header = [BitConverter]::GetBytes([int]$request.Length)
         $pipe.Write($header, 0, $header.Length)
+        if ($BeforeBody) { Start-Sleep -Milliseconds $BeforeBody }
         $pipe.Write($request, 0, $request.Length)
         Start-Sleep -Milliseconds $Delay
         $pipe.ReadExactlyAsync($header, 0, $header.Length, $timeout.Token).AsTask().GetAwaiter().GetResult()
@@ -118,9 +119,55 @@ try {
         throw 'Renaming the active scenario should keep daily progress'
     }
 
+    # Change to a four-character parent password on the disposable test machine.
+    Stop-Service ControlTime
+    $password = 'й0Я4'
+    $hash = [System.Security.Cryptography.Rfc2898DeriveBytes]::Pbkdf2(
+        $password, $salt, 600000, [System.Security.Cryptography.HashAlgorithmName]::SHA256, 32)
+    $saved.Password.Hash = [Convert]::ToBase64String($hash)
+    $saved.Settings.DailyShutdownMinute = $null
+    $saved | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $profilePath -Encoding utf8NoBOM
+    Start-Service ControlTime
+    $settings.Remove('DailyShutdownMinute')
+    $settings.Scenarios[1].DailyMinutes = 90
+    $wrong = Invoke-ControlTime -Command save -Password '1234' -Settings $settings
+    if ($wrong.Error -ne 'Неверный родительский пароль.') { throw "Expected password error, got $($wrong.Error)" }
+    Start-Sleep -Milliseconds 2200
+    # Delays before and after the command exceed the old shared two-second timeout.
+    $status = Invoke-ControlTime -Command save -Password $password -Settings $settings -BeforeBody 2400 -Delay 3200
+    if ($status.Error -or $status.Settings.Scenarios[1].DailyMinutes -ne 90 -or
+        $status.Settings.ResetRequest -eq $revision -or $status.Settings.Sessions.Count -ne 0) {
+        throw "Daily budget not saved with a four-character password: $($status.Error)"
+    }
+    $revision = $status.Settings.ResetRequest
+    Restart-Service ControlTime
+    for ($i = 0; $i -lt 10; $i++) {
+        $status = Invoke-ControlTime -Command dashboard
+        if ($status.Timer.DurationSeconds -eq 5400) { break }
+        Start-Sleep -Milliseconds 400
+    }
+    if ($status.Timer.DurationSeconds -ne 5400 -or $status.Timer.SecondsLeft -ge 5400 -or
+        $status.Timer.SecondsLeft -lt 5350 -or $status.Blocked) { throw 'Restored daily timer is wrong' }
+    $settings.Scenarios[1].DailyMinutes = 100
+    $status = Invoke-ControlTime -Command save -Password $password -Settings $settings
+    if ($status.Error -or $status.Settings.ResetRequest -ne $revision) { throw 'Budget edit reset usage' }
+
+    $installed = Join-Path $installPath 'app\ControlTime.exe'
+    if (Test-Path "$installed.config") {
+        $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+        $check = Join-Path ([IO.Path]::GetTempPath()) "ControlTimeUi-$([Guid]::NewGuid()).exe"
+        & $compiler /nologo /codepage:65001 "/out:$check" "$PSScriptRoot\Win7Ui.cs"
+        if ($LASTEXITCODE -ne 0) { throw 'Win7 UI check failed to compile' }
+        $password | & $check $installed
+        if ($LASTEXITCODE -ne 0) { throw 'Win7 dashboard save failed' }
+        $saved = Get-Content -Raw -LiteralPath $profilePath | ConvertFrom-Json
+        if ($saved.Settings.Scenarios[1].DailyMinutes -ne 95 -or $saved.Settings.ResetRequest -ne $revision) {
+            throw 'The dashboard did not persist the edited budget'
+        }
+    }
+
     # Simulate a fresh sign-in halfway through a break on a disposable Windows runner.
     # Only use logoff, with a five-minute deadline and immediate cleanup.
-    $settings.Remove('DailyShutdownMinute')
     $settings.PasswordSeconds = 300
     $settings.ActiveScenarioId = [Guid]::Empty.ToString()
     $saved = Invoke-ControlTime -Command save -Password $password -Settings $settings

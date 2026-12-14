@@ -132,6 +132,8 @@ internal class ModalDialog : Form
         if (SubmitAsync is not null)
         {
             submitting = true;
+            string caption = apply.Text;
+            apply.Text = "Проверка…";
             UseWaitCursor = true;
             apply.Enabled = cancel.Enabled = false;
             error.Visible = false;
@@ -139,15 +141,16 @@ internal class ModalDialog : Form
             {
                 validation = await SubmitAsync();
             }
-            catch (Exception)
+            catch (Exception error)
             {
-                validation = "Служба ControlTime не ответила. Повторите попытку.";
+                validation = ServiceChannel.DescribeFailure(error);
             }
             finally
             {
                 submitting = false;
                 if (!IsDisposed && Visible)
                 {
+                    apply.Text = caption;
                     UseWaitCursor = false;
                     apply.Enabled = cancel.Enabled = true;
                 }

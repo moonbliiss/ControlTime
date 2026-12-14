@@ -132,13 +132,38 @@ internal sealed class ControlService : ServiceBase
             await pipe.WaitForConnectionAsync(token).ConfigureAwait(false);
             try
             {
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-                timeout.CancelAfter(TimeSpan.FromSeconds(2));
                 int session = ServiceChannel.ClientSession(pipe);
-                var request = await ServiceChannel.Read<Request>(pipe, timeout.Token).ConfigureAwait(false);
+                Request request;
+                using (var receive = CancellationTokenSource.CreateLinkedTokenSource(token))
+                {
+                    receive.CancelAfter(TimeSpan.FromSeconds(5));
+                    request = await ServiceChannel.Read<Request>(pipe, receive.Token).ConfigureAwait(false);
+                }
+
+                // Password verification and durable writes must not consume the reply timeout.
                 Status response;
                 lock (sync)
-                    response = Respond(session, request);
+                {
+                    try
+                    {
+                        response = Respond(session, request);
+                    }
+                    catch (Exception error)
+                    {
+                        Report(error);
+                        string message = error switch
+                        {
+                            UnauthorizedAccessException => "Службе не хватает прав для доступа к настройкам.",
+                            IOException => "Не удалось прочитать или записать настройки. Проверьте свободное место на диске.",
+                            System.Security.Cryptography.CryptographicException => "Не удалось проверить пароль средствами Windows.",
+                            JsonException => "Не удалось прочитать файл настроек ControlTime.",
+                            _ => "Ошибка обработки запроса ControlTime."
+                        };
+                        response = status with { Error = $"{message} Код 0x{error.HResult:X8}." };
+                    }
+                }
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(5));
                 await ServiceChannel.Write(pipe, response, timeout.Token).ConfigureAwait(false);
 
                 // Disconnect discards unread bytes. The client closes its end after reading the reply.
@@ -202,7 +227,7 @@ internal sealed class ControlService : ServiceBase
 
         if (!profile.Password.Matches(request.Password))
         {
-            Storage.Save(attempts.Failed(now));
+            Storage.Save(attempts.Failed(DateTimeOffset.UtcNow));
             return status with { Error = "Неверный родительский пароль." };
         }
 
@@ -227,13 +252,14 @@ internal sealed class ControlService : ServiceBase
             return status with { Error = error.Message };
         }
 
-        bool switchedScenario = profile.Settings.GetActiveScenarioId() != settings.GetActiveScenarioId();
+        bool switchedScenario = settings.StartsNewPlan(profile.Settings);
         Guid revision = request.ResetToday || switchedScenario ? Guid.NewGuid() : profile.Settings.ResetRequest;
         settings = settings with { ResetRequest = revision };
         Storage.Save(profile with { Settings = settings });
         settingsForEditing = settings;
         bool changedTimeline = switchedScenario || request.ResetToday ||
-            status.Settings is not { } previous || !previous.Sessions.SequenceEqual(settings.Sessions);
+            status.Settings is not { } previous || previous.GetDailyMinutes() != settings.GetDailyMinutes() ||
+            !previous.Sessions.SequenceEqual(settings.Sessions);
         return status = status with { Settings = settings, Timer = changedTimeline ? null : status.Timer };
     }
 
@@ -325,7 +351,7 @@ internal sealed class ControlService : ServiceBase
     {
         int index = decision.Usage.Session;
         var session = index < settings.Sessions.Length ? settings.Sessions[index] : null;
-        int duration = (session?.UseMinutes ?? 0) * 60;
+        int duration = (settings.GetDailyMinutes() ?? session?.UseMinutes ?? 0) * 60;
         int secondsLeft = Math.Max(0, Math.Min(duration - decision.Usage.UsedSeconds, duration));
         if (decision.Restriction == AccessRestriction.Break && session is not null &&
             decision.Usage.FinishedAt is { } finished)
@@ -347,6 +373,11 @@ internal sealed class ControlService : ServiceBase
             return decision.Reason;
 
         var name = settings.GetScenarios().Single(s => s.Id == settings.GetActiveScenarioId()).Name;
+        if (settings.GetDailyMinutes() is int budget)
+        {
+            var balance = TimeSpan.FromSeconds(budget * 60 - decision.Usage.UsedSeconds);
+            return $"Дневной лимит · {name}. Осталось {(int)balance.TotalHours:00}:{balance.Minutes:00}:{balance.Seconds:00}.";
+        }
         if (settings.Sessions.Length == 0)
             return $"Детский режим · {name}. Лимита занятий нет.";
 

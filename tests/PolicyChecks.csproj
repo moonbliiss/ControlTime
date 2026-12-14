@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="Win7Ui.cs" />
     <ProjectReference Include="../src/Core/Core.csproj" />
   </ItemGroup>
 </Project>

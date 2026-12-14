@@ -7,12 +7,14 @@ public sealed record ParentPassword(byte[] Salt, byte[] Hash)
     private const int Iterations = 600_000;
     private const int HashLength = 32;
 
-    public static bool ValidLength(string? value) => value is { Length: >= 12 and <= 128 };
+    public const int MinimumLength = 4;
+    public const int MaximumLength = 128;
+    public static bool ValidLength(string? value) => value is { Length: >= MinimumLength and <= MaximumLength };
 
     public static ParentPassword Create(string value)
     {
         if (!ValidLength(value))
-            throw new ArgumentException("Пароль должен содержать от 12 до 128 символов.");
+            throw new ArgumentException($"Пароль должен содержать от {MinimumLength} до {MaximumLength} символов.");
 
 #if NETFRAMEWORK
         byte[] salt = new byte[16];

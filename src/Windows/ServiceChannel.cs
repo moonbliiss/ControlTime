@@ -42,9 +42,17 @@ internal static class ServiceChannel
 #endif
     }
 
+    public static string DescribeFailure(Exception error) => error switch
+    {
+        OperationCanceledException or TimeoutException => "Время ожидания ответа истекло. Проверьте, сохранились ли изменения.",
+        UnauthorizedAccessException => "Проверьте права доступа к службе ControlTime.",
+        IOException => "Связь со службой прервалась. Проверьте, запущена ли служба ControlTime.",
+        _ => $"Ошибка ControlTime ({error.GetType().Name}, 0x{error.HResult:X8})."
+    };
+
     public static async Task<Status> Send(Request request)
     {
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var token = cancellation.Token;
         using var pipe = new NamedPipeClientStream(".", PipeName, ClientRights, PipeOptions.Asynchronous,
             TokenImpersonationLevel.Anonymous, HandleInheritability.None);
@@ -55,6 +63,8 @@ internal static class ServiceChannel
             throw new UnauthorizedAccessException("Не удалось подтвердить подлинность службы ControlTime.");
 
         await Write(pipe, request, token).ConfigureAwait(false);
+        // Old CPUs may need several seconds for PBKDF2. Keep ordinary polling short.
+        cancellation.CancelAfter(TimeSpan.FromSeconds(request.Command is "parent" or "save" ? 60 : 5));
         return await Read<Status>(pipe, token).ConfigureAwait(false);
     }
 

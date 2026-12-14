@@ -177,9 +177,9 @@ internal sealed class Dashboard : Form
             var response = await Send(new Request("child"));
             today.ShowFeedback(response.Error ?? "");
         }
-        catch (Exception)
+        catch (Exception error)
         {
-            today.ShowFeedback("Служба ControlTime не ответила. Повторите попытку.");
+            today.ShowFeedback(ServiceChannel.DescribeFailure(error));
         }
     }
 

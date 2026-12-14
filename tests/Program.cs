@@ -91,6 +91,50 @@ foreach (int invalid in new[] { 0, 4, 301 })
     catch (InvalidDataException) { }
 }
 
+Settings Budget(int minutes) => (multi with
+{
+    Scenarios = [weekend with { DailyMinutes = minutes, Sessions = [new(1, 120), new(1, 0)] }]
+}).WithActiveSessions();
+var daily = Budget(90);
+Expect(daily.StartsNewPlan(multi) && !Budget(100).StartsNewPlan(daily), "only mode changes reset today's budget");
+Expect(daily.Sessions.Length == 0 && daily.GetScenarios()[0].Sessions.Length == 2,
+    "daily limits preserve the original schedule without applying it");
+foreach (int invalid in new[] { -1, 0, 1441 })
+{
+    try
+    {
+        Budget(invalid);
+        throw new InvalidOperationException("invalid daily budget accepted");
+    }
+    catch (InvalidDataException) { }
+}
+Usage? progress = null;
+for (int i = 0; i < 1800; ++i)
+    progress = Policy.Evaluate(daily, progress, start.AddSeconds(i), zone, true).Usage;
+Expect(progress?.UsedSeconds == 1800, "30 minutes of a daily budget");
+progress = JsonSerializer.Deserialize<Usage>(JsonSerializer.Serialize(progress));
+daily = JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(daily))!.WithActiveSessions();
+Expect(daily.GetDailyMinutes() == 90 && Policy.Evaluate(daily, progress, start.AddHours(3), zone, false).Usage == progress,
+    "pause, parent time and restarts preserve the balance");
+var window = daily with { QuietHours = [new(DayOfWeek.Monday, 780, 840)] };
+var duringQuiet = Policy.Evaluate(window, progress, start.AddHours(3), zone, true);
+Expect(duringQuiet.Restriction == AccessRestriction.QuietHours && duringQuiet.Usage == progress, "quiet hours pause the budget");
+Expect(Policy.Evaluate(daily with { DailyShutdownMinute = 780 }, progress, start.AddHours(3), zone, true)
+    is { Allowed: false, ForceShutdown: true }, "daily shutdown applies to the budget");
+for (int i = 0; i < 3600; ++i)
+{
+    var part = Policy.Evaluate(daily, progress, start.AddHours(4).AddSeconds(i), zone, true);
+    Expect(part.Allowed, "spend the remaining hour whenever desired");
+    progress = part.Usage;
+}
+Expect(Policy.Evaluate(daily, progress, start.AddHours(5), zone, true) is
+    { Allowed: false, Restriction: AccessRestriction.DayComplete, Usage.UsedSeconds: 5400 }, "stop at 90 minutes");
+Expect(Policy.Evaluate(Budget(91), progress, start.AddHours(6), zone, true).Usage.UsedSeconds == 5401,
+    "adding a minute does not reset spent time");
+Expect(!Policy.Evaluate(Budget(60), progress, start.AddHours(6), zone, true).Allowed, "shorter budget enforced");
+Expect(Policy.Evaluate(daily, progress, start.AddHours(14), zone, true) is
+    { Allowed: true, Usage.UsedSeconds: 1 }, "fresh budget at local midnight");
+
 var mode = new AccessMode();
 mode.UpdateSession(1);
 mode.DashboardReady(1);
@@ -137,7 +181,12 @@ Expect(firstPassword.Matches(password) && !firstPassword.Matches("different pass
     "parent password validation");
 Expect(!firstPassword.Salt.SequenceEqual(secondPassword.Salt)
     && !firstPassword.Hash.SequenceEqual(secondPassword.Hash), "passwords use separate random salts");
-Expect(!ParentPassword.ValidLength("short"), "reject short password");
+Expect(!ParentPassword.ValidLength("123") && !ParentPassword.ValidLength("") &&
+    !ParentPassword.ValidLength(new string('x', 129)), "reject invalid password lengths");
+var pin = ParentPassword.Create("0123");
+Expect(pin.Matches("0123") && !pin.Matches("0124") && !pin.Matches(null), "four-character password");
+Expect(ParentPassword.ValidLength("abcd") && ParentPassword.ValidLength(new string('x', 128)),
+    "four to 128 characters including existing passwords");
 var failed = Attempts.Empty.Failed(start);
 Expect(failed.RetryAt == start.AddSeconds(2) && failed.Failed(start).RetryAt == start.AddSeconds(4),
     "failed password attempts have increasing cooldowns");
